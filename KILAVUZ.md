@@ -13,10 +13,11 @@ sistemden de kullanılabilir.
 - **BIOS parolası** — yönetici/kullanıcı parolasını okur, ayarlar, temizler.
 - **MAC adresi** — onboard MAC'i okur, doğrular ve Realtek eFuse'una kalıcı yazar.
 - **Windows ürün anahtarı** — BIOS'taki OEM anahtarı (ACPI MSDM) okur ve değiştirir.
+- **Ağdan uyandırma (WOL)** — BIOS'taki ayarı okur, açar, kapatır (yalnız Faz 1).
 - **Dokunmatik sürücü** — `eta-touchdrv` sürümlerini sırayla deneyip kalibrasyon
   sorununu düzelteni bulur; panelin EEPROM kalibrasyonunu okur ve karşılaştırır.
 
-BIOS parolası, MAC adresi ve Windows ürün anahtarı firmware/donanım seviyesindedir —
+BIOS parolası, MAC adresi, Windows ürün anahtarı ve ağdan uyandırma firmware/donanım seviyesindedir —
 disk silinse de kalıcıdır ve yalnızca **desteklenen modellerde** çalışır.
 
 ---
@@ -84,7 +85,7 @@ doğrulanır**. Bitince hedef disk serbest bırakılır.
 
 ### BIOS EEPROM
 
-Firmware ve donanım seviyesindeki üç işlev:
+Firmware ve donanım seviyesindeki dört işlev:
 
 ```
   ETA-112 > BIOS EEPROM
@@ -92,6 +93,7 @@ Firmware ve donanım seviyesindeki üç işlev:
   ▸ 1 BIOS parolası
     2 MAC adresi
     3 Windows ürün anahtarı
+    4 Ağdan uyandırma (WOL)
       Geri
 ────────────────────────────────────────────────────────────
   ↑/↓ gez · Enter seç · 1-9 doğrudan · Esc geri
@@ -167,6 +169,41 @@ ve geri-okunarak doğrulanır; **etkili olması için yeniden başlatma gerekir*
 - Biçim: `XXXXX-XXXXX-XXXXX-XXXXX-XXXXX`
 - Yalnızca MSDM içeren cihazlarda (Windows 8/10/11 dönemi). Windows 7 dönemi
   cihazlarda SLIC vardır; okunabilir anahtar içermez.
+
+---
+
+### BIOS EEPROM → Ağdan uyandırma (WOL)
+
+```
+  ETA-112 > BIOS EEPROM > Ağdan uyandırma (WOL)
+────────────────────────────────────────────────────────────
+  ▸ 1 Durumu oku
+    2 Aç
+    3 Kapat
+      Geri
+────────────────────────────────────────────────────────────
+  ↑/↓ gez · Enter seç · 1-9 doğrudan · Esc geri
+```
+
+Kapalı tahtanın ağdan gelen uyandırma paketiyle açılmasını sağlayan BIOS ayarıdır.
+BIOS ekranındaki yeri **Power Management Setup → Resume By PME**. Şimdilik yalnızca
+**Faz 1 (VESTEL 14MB24A, BIOS 4.6.5)** tahtada çalışır; diğer modellerde ayarın yeri
+doğrulanmadığı için araç işlem yapmaz.
+
+```bash
+sudo eta-112.py wol oku      # BIOS ve işletim sistemi tarafındaki durum
+sudo eta-112.py wol ac       # aç
+sudo eta-112.py wol kapat    # kapat
+```
+
+- Uyandırma için iki tarafın da açık olması gerekir: BIOS ayarı ve işletim sistemindeki
+  ağ kartı ayarı (`ethtool -s <kart> wol g`). **Durumu oku** ikisini de gösterir, araç
+  yalnız BIOS tarafını değiştirir.
+- Yazmadan önce onay sorulur ve BIOS'un yedeği `/var/backups/eta-112-bios/` dizinine
+  alınır. Yedek BIOS parolasını da içerir, bu yüzden yalnız root okuyabilir; paylaşmayın.
+- Ayarın tek baytı değişir, sonra BIOS geri okunup bütünüyle karşılaştırılır.
+- ⚠ Yazma sürerken elektriği kesmeyin; yarıda kalırsa tahta açılmayabilir.
+- Değişiklik **yeniden başlatınca** etkili olur.
 
 ---
 
@@ -286,6 +323,6 @@ yalnızca sıfırlanabilir.
 ## Notlar
 
 - Araç **root** ister (`sudo`).
-- Menüsüz de kullanılabilir: `eta-112.py <kullanici|bios|mac|wkey|dokunmatik> --help`
+- Menüsüz de kullanılabilir: `eta-112.py <kullanici|bios|mac|wkey|wol|dokunmatik> --help`
 - Geliştirirken: `eta-112.py` değiştirilince `./gom.sh` çalıştırılmalı — `baslat.sh`
   Python kaynağını gömülü taşır.

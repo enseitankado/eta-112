@@ -5,7 +5,8 @@
 ![Python](https://img.shields.io/badge/python-3-blue)
 
 Pardus ETAP akıllı tahtalarda kullanıcı hesaplarının parolasını sıfırlar; BIOS
-parolasını, MAC adresini ve Windows ürün anahtarını okur ve değiştirir. Dokunmatik
+parolasını, MAC adresini ve Windows ürün anahtarını okur ve değiştirir; Faz 1
+tahtada BIOS'un ağdan uyandırma (WOL) ayarını açıp kapatır. Dokunmatik
 kalibrasyon sorununu düzelten sürücü sürümünü bulmaya da yardım eder. Kurulum
 gerektirmez, canlı (USB) ortamdan da çalışan sistemden de tek komutla açılır.
 
@@ -46,6 +47,7 @@ flowchart LR
     M --> B["BIOS parolası"]
     M --> W["Windows ürün anahtarı"]
     M --> A["MAC adresi"]
+    M --> U["Ağdan uyandırma (WOL)"]
     M --> D["Dokunmatik sürücü"]
     K -->|"hedef kurulumun chpasswd aracı"| S[("Diskteki kurulum")]
     D -->|"GitHub'dan paket, sha256 kontrolü"| P[("eta-touchdrv paketi")]
@@ -56,6 +58,7 @@ flowchart LR
     B -->|"flashrom"| F
     W -->|"flashrom, ACPI MSDM tablosu"| F
     A -->|"rtnicpg"| E
+    U -->|"flashrom, Setup kaydı"| F
 ```
 
 BIOS'a yazan işlemler önce flash'ı okur, yalnızca gereken baytları değiştirir, yazar
@@ -64,7 +67,8 @@ ve sonra geri okuyup doğrular. MAC yazımı da geri okunarak doğrulanır.
 ## Desteklenen donanımlar
 
 BIOS parolası, MAC adresi ve Windows ürün anahtarı işlevleri yalnızca bu modellerde
-çalışır. Model tanınmazsa araç işlem yapmaz.
+çalışır. Model tanınmazsa araç işlem yapmaz. Ağdan uyandırma ayarı şimdilik yalnızca
+Faz 1 (VESTEL 14MB24A) tahtada desteklenir.
 
 <!-- DESTEKLENEN-DONANIM:START (otomatik üretilir — tablo biçimi; elle düzenlemeyin) -->
 | Faz / Model | Anakart | İşlemci | BIOS | Adet | Oran |
@@ -83,6 +87,9 @@ BIOS parolası, MAC adresi ve Windows ürün anahtarı işlevleri yalnızca bu m
 - Windows ürün anahtarı yalnızca MSDM tablosu olan cihazlarda okunur ve değişir;
   etkili olması için yeniden başlatma gerekir
   ([ayrıntı](KILAVUZ.md#bios-eeprom--windows-ürün-anahtarı)).
+- Ağdan uyandırma ayarı flash'a yazılır; yazma sürerken elektrik kesilmemeli ve
+  değişiklik yeniden başlatınca etkili olur
+  ([ayrıntı](KILAVUZ.md#bios-eeprom--ağdan-uyandırma-wol)).
 - Dokunmatik sürücü bölümü deneyseldir; dokunmatiği çalışmaz hale getirebilir ya da
   kalibrasyonu bozabilir ([ayrıntı](KILAVUZ.md#dokunmatik-sürücü)).
 - Panel kalibrasyonunu okuma yöntemi doğrulanmıştır ama yazma komutu doğrulanmamıştır
@@ -94,7 +101,7 @@ BIOS parolası, MAC adresi ve Windows ürün anahtarı işlevleri yalnızca bu m
 |---|---|
 | [KILAVUZ.md](KILAVUZ.md) | Tüm menüler, ekran görüntüleri ve komut satırı örnekleri |
 | [Kullanıcı hesapları](KILAVUZ.md#kullanıcı-hesapları) | Kurulu sistemdeki bir hesabın parolasını sıfırlama |
-| [BIOS EEPROM](KILAVUZ.md#bios-eeprom) | BIOS parolası, MAC adresi ve Windows ürün anahtarı |
+| [BIOS EEPROM](KILAVUZ.md#bios-eeprom) | BIOS parolası, MAC adresi, Windows ürün anahtarı ve ağdan uyandırma |
 | [Dokunmatik sürücü](KILAVUZ.md#dokunmatik-sürücü) | Sürüm deneme, kalibrasyon okuma ve ekrandan kalibrasyon |
 | [dokunmatik/README.md](dokunmatik/README.md) | Sürücü arşivi, sürüm matrisi ve deneme sırası |
 | [Kalibrasyon protokolü](dokunmatik/belgeler/kalibrasyon-protokolu.md) | Kalibrasyonu cihazdan okuma/yazma protokolü ve kesinlik dökümü |

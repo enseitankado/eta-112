@@ -786,6 +786,10 @@ PROFILES = {
         "setup_len": (545, 555),                                 # ana Setup NVAR datalen=549
         "active_store_end": 0x220000,                            # iki NVRAM bankasinin sonu
         "banks": [(0x200000, 0x210000), (0x210000, 0x220000)],   # iki NVRAM bankasi (64KB ping-pong)
+        # Agdan uyandirma: IFR 'Resume By PME' ("About Resume By PCI-E/Lan PME"), VarStore Setup
+        # (0x225 bayt). Canli dump'taki NVAR gecmisinde BIOS'tan yapilmis tek-ayar degisikligi
+        # yalniz bu bayti 0->1 yapmis (2026-12-27).
+        "wol_off": 0x21C, "wol_setup_boy": 0x225, "wol_ad": "Resume By PME",
         # --- MAC adresi (onboard NIC: Realtek RTL8168) ---
         # OUI beyaz listesi: YALNIZ Vestel 00:09:DF (kullanici karari). etapi/all_boards.json'a
         # gore Faz1'in (motherboard_id=7, 60.176 cihaz) %95.87'si 00:09:DF; kalan Elitegroup
@@ -2092,6 +2096,160 @@ def etawkey_main(argv):
         a=_A(); a.key=args[1]; a.yes=("--yes" in args or "-y" in args)
         return cmd_wkey_set(a) or 0
     die("Bilinmeyen wkey komutu: %s   (read|set)" % cmd)
+
+
+# ===================== BÖLÜM 4b: AĞDAN UYANDIRMA / WAKE-ON-LAN (etawol) =====================
+# BIOS'taki "Resume By PME" (Power Management Setup) ayarı 'Setup' NVAR değişkeninin tek
+# baytıdır (profilde wol_off). 'Setup' iki NVRAM bankasının birinde, birbirine eklenen
+# kopyalar zinciri olarak durur; BIOS geçerli bankadaki zincirin SON kopyasını okur. Yalnız o
+# kopyanın tek baytı değiştirilir. Yapı beklenenden saparsa yazılmaz.
+#
+# DİKKAT: 14MB24A'nın IFR'ında "Wake on LAN" adlı ayrı bir soru da var (0x74); o, Intel PCH'nin
+# tümleşik LAN'ı içindir. Bu kartta ağ kartı PCIe Realtek'tir, onu "Resume By PME" yönetir.
+_NVAR_FFS_GUID = bytes.fromhex("a3b9f5ce6d477f499fdce98143e0422c")   # CEF5B9A3-476D-497F-9FDC-E98143E0422C
+WOL_YEDEK_DIZIN = "/var/backups/eta-112-bios"
+
+def _wol_gecerli_banka(data, prof):
+    """FFS durum baytına göre geçerli NVRAM bankası: 0xF8 = geçerli, 0xF0 = yerini yenisi almış.
+    Tam olarak bir geçerli banka yoksa None (tahmin edilmez)."""
+    gecerli=[]
+    for lo,hi in prof["banks"]:
+        ffs=lo+int.from_bytes(data[lo+0x30:lo+0x32],"little")     # FV HeaderLength
+        if data[lo+0x28:lo+0x2C]!=b"_FVH" or data[ffs:ffs+16]!=_NVAR_FFS_GUID: continue
+        if data[ffs+0x17]==0xF8: gecerli.append((ffs+0x18, hi))
+    return gecerli[0] if len(gecerli)==1 else None
+
+def _wol_bayt_adresi(data, prof):
+    """(adres, None) ya da (None, hata): geçerli 'Setup' kopyasındaki WOL baytının yeri."""
+    banka=_wol_gecerli_banka(data, prof)
+    if not banka: return None, "geçerli NVRAM bankası belirlenemedi"
+    boy=prof["wol_setup_boy"]; i,son=banka; kayit={}; baslar=[]
+    while i+10<=son and data[i:i+4]==b"NVAR":        # üst düzey kayıtlar; StdDefaults'ın içine girilmez
+        size=struct.unpack("<H",data[i+4:i+6])[0]
+        if size<=10 or i+size>son: return None, "NVRAM kaydı bozuk"
+        flags=data[i+9]; ad=None; doff=10
+        if not flags&0x08:                           # 0x08 = yalnız veri (zincir devamı)
+            if flags&0x02:
+                e=data.find(b"\x00",i+11,i+size)
+                if e!=-1: ad=bytes(data[i+11:e]); doff=e+1-i
+        kayit[i]=(size,flags,int.from_bytes(data[i+6:i+9],"little"),doff)
+        if ad==b"Setup" and flags&0x80 and size-doff==boy: baslar.append(i)
+        i+=size
+    if len(baslar)!=1: return None, "Setup kaydı tekil değil (%d)" % len(baslar)
+    i=baslar[0]
+    while kayit[i][2]!=0xFFFFFF:
+        i+=kayit[i][2]
+        if i not in kayit or not kayit[i][1]&0x08: return None, "Setup zinciri kopuk"
+    size,flags,_,doff=kayit[i]
+    if not flags&0x80 or size-doff!=boy: return None, "Setup'ın son kopyası beklenen boyutta değil"
+    adr=i+doff+prof["wol_off"]
+    if data[adr] not in (0,1): return None, "beklenmeyen değer 0x%02X" % data[adr]
+    return adr, None
+
+def _wol_isletim_sistemi():
+    """Kablolu kartların sürücü tarafındaki WOL durumu: [(arabirim, True|False|None)]."""
+    out=[]
+    for p in sorted(glob.glob("/sys/class/net/*/device")):
+        ad=p.split("/")[4]
+        if os.path.isdir(f"/sys/class/net/{ad}/wireless"): continue
+        durum=None
+        try:
+            r=subprocess.run(["ethtool",ad],capture_output=True,text=True)
+            for ln in r.stdout.splitlines():
+                if ln.strip().startswith("Wake-on:"): durum="g" in ln.split(":",1)[1]
+        except OSError: pass
+        out.append((ad,durum))
+    return out
+
+def _wol_hata(mesaj, **ek):
+    if _JSON: return emit(dict({"ok":False,"error":mesaj},**ek),1)
+    print(f"  {ERR} {R(mesaj)}"); return 1
+
+def _wol_hazirla():
+    """(profil, flash, adres, çıkış kodu). Kod None değilse iş orada biter."""
+    if os.geteuid()!=0: return None,None,None,_wol_hata("Bunun için 'sudo' gerekli.")
+    prof,_=need_profile()
+    if not prof: return None,None,None,_wol_hata("Desteklenmeyen model.")
+    if prof.get("wol_off") is None:
+        return None,None,None,_wol_hata("WOL ayarının yeri bu modelde henüz doğrulanmadı.")
+    if not _JSON: print(f"  {D('Flash okunuyor...')}",flush=True)
+    data,_=flashrom_read(prof["chip"], show=False, ifd=(prof.get("flash_mode")=="ifd"))
+    if data is None: return None,None,None,_wol_hata("Flash okunamadı.")
+    adr,hata=_wol_bayt_adresi(data, prof)
+    if hata: return None,None,None,_wol_hata("WOL ayarı bulunamadı: "+hata+".")
+    return prof,data,adr,None
+
+def cmd_wol_oku(a):
+    prof,data,adr,kod=_wol_hazirla()
+    if kod is not None: return kod
+    acik=data[adr]==1; kartlar=_wol_isletim_sistemi()
+    if _JSON:
+        return emit({"ok":True,"wol":acik,"setting":prof["wol_ad"],"os":{k:v for k,v in kartlar}})
+    print(f"\n  BIOS ({prof['wol_ad']}) : {G('AÇIK') if acik else Y('KAPALI')}")
+    for ad,d in kartlar:
+        print(f"  İşletim sistemi ({ad}) : "+(G("AÇIK") if d else Y("KAPALI") if d is False else D("bilinmiyor (ethtool yok)")))
+    print(D("  Uyandırma için ikisi de açık olmalı. İşletim sistemi tarafı: ethtool -s <kart> wol g"))
+    return 0
+
+def cmd_wol_yaz(a):
+    prof,data,adr,kod=_wol_hazirla()
+    if kod is not None: return kod
+    if data[adr]==a.deger:
+        if _JSON: return emit({"ok":True,"changed":False,"wol":bool(a.deger)})
+        print(Y("  Ayar zaten "+("açık." if a.deger else "kapalı."))); return 0
+    if not a.yes:
+        if _JSON: return _wol_hata("onay gerekli (--yes)")
+        print(f"\n  BIOS'ta ağdan uyandırma {B('AÇILACAK' if a.deger else 'KAPATILACAK')}.")
+        print(f"  {WARN} {Y('BIOS flash yazılır. Bitene kadar elektriği kesmeyin; yarıda kalırsa tahta açılmayabilir.')}")
+        try: ans=input(f"  Onaylıyorsanız {B('EVET')} yazın: ").strip()
+        except EOFError: ans=""
+        if ans!="EVET": print(Y("  İptal edildi.")); return 0
+    # Yedek BIOS parolasını da içerir: yalnız root okuyabilir.
+    yedek=os.path.join(WOL_YEDEK_DIZIN, time.strftime("wol-oncesi-%Y%m%d-%H%M%S.bin"))
+    try:
+        os.makedirs(WOL_YEDEK_DIZIN, mode=0o700, exist_ok=True)
+        with open(os.open(yedek, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600),"wb") as f:
+            f.write(data); f.flush(); os.fsync(f.fileno())
+    except OSError as e: return _wol_hata(f"Yedek alınamadı, yazılmadı: {e}")
+    new=bytearray(data); new[adr]=a.deger
+    img=tempfile.NamedTemporaryFile(prefix="etawol_",suffix=".bin",delete=False).name
+    ifd=(prof.get("flash_mode")=="ifd")
+    if not _JSON: print(f"  Yedek: {yedek}\n  {D('Yazılıyor...')}",flush=True)
+    try:
+        with open(img,"wb") as f: f.write(new)
+        wok,_=flashrom_write(prof["chip"], img, show=False, ifd=ifd)
+    finally:
+        try: os.remove(img)
+        except OSError: pass
+    if not _JSON: print(f"  {D('Doğrulanıyor...')}",flush=True)
+    rb,_=flashrom_read(prof["chip"], show=False, ifd=ifd)
+    if not wok or rb!=bytes(new):
+        if rb==data: return _wol_hata("Yazılamadı; BIOS değişmedi.", changed=False, backup=yedek)
+        return _wol_hata("Doğrulama tutmadı. TAHTAYI KAPATMAYIN; yedeği geri yazın: "+yedek,
+                         changed=True, verified=False, backup=yedek)
+    if _JSON: return emit({"ok":True,"changed":True,"verified":True,"wol":bool(a.deger),"backup":yedek})
+    print(f"  {OK} {G('Ağdan uyandırma '+('açıldı' if a.deger else 'kapatıldı')+' ve doğrulandı.')}")
+    print(f"  {Y('Etkili olması için yeniden başlatın.')}")
+    return 0
+
+def etawol_main(argv):
+    global _JSON
+    args=list(argv)
+    if "--json" in args: _JSON=True; args=[x for x in args if x!="--json"]
+    if args and args[0] in ("-h","--help","yardim"):
+        print(B("eta-112.py wol")+" — BIOS'taki ağdan uyandırma (Wake-on-LAN) ayarı")
+        print("  eta-112.py wol oku             # BIOS ve işletim sistemi tarafındaki durum")
+        print("  eta-112.py wol ac [--yes]      # aç (yazmadan önce sorar, yedek alır)")
+        print("  eta-112.py wol kapat [--yes]   # kapat")
+        print("  eta-112.py wol [--json]        # makine-okur çıktı (yazmada --yes gerekir)")
+        return 0
+    cmd=args[0] if args else "oku"
+    class _A: pass
+    a=_A(); a.yes=("--yes" in args or "-y" in args)
+    if cmd in ("oku","read","durum"): return cmd_wol_oku(a)
+    if cmd in ("ac","aç","on"):       a.deger=1; return cmd_wol_yaz(a)
+    if cmd in ("kapat","off"):        a.deger=0; return cmd_wol_yaz(a)
+    die("Bilinmeyen wol komutu: %s   (oku|ac|kapat)" % cmd)
 
 
 # ===================== BÖLÜM 5: DOKUNMATİK SÜRÜCÜ (etatouch) =====================
@@ -4711,7 +4869,7 @@ def _unified_usage():
     print()
     print(rule)
     print(B("  KULLANIM"))
-    print(row("", "", "etkileşimli menü (kullanıcı / BIOS / MAC / wkey / dokunmatik)"))
+    print(row("", "", "etkileşimli menü (kullanıcı / BIOS / MAC / wkey / WOL / dokunmatik)"))
     print()
     print(Cy("  Komutlar")+"   "+D("ayrıntılı yardım: ")+G("eta-112.py <komut> -h"))
     print(row("kullanici [...]", G("kullanici")+" "+D("[...]"), "OS kullanıcı parolasını sıfırla"))
@@ -4722,6 +4880,8 @@ def _unified_usage():
     sub("read · check <MAC> · set <MAC> · --json")
     print(row("wkey <komut>", G("wkey")+" "+D("<komut>"), "Windows ürün anahtarı (MSDM) oku / değiştir"))
     sub("read · set <ANAHTAR> · --json")
+    print(row("wol <komut>", G("wol")+" "+D("<komut>"), "BIOS'ta ağdan uyandırmayı oku / aç / kapat"))
+    sub("oku · ac · kapat · --json")
     print()
     print(row("dokunmatik <komut>", G("dokunmatik")+" "+D("<komut>"), "dokunmatik sürücü sürümünü dene / sabitle"))
     sub("durum · liste · dene · kalici <SÜRÜM> · serbest · geri")
@@ -5211,11 +5371,21 @@ def _touch_menu():
     ])
 
 
+def _wol_menu():
+    return _menu_dongusu("Ağdan uyandırma (WOL)", [
+        ("Durumu oku", "", lambda: etawol_main(["oku"])),
+        ("Aç", "", lambda: etawol_main(["ac"])),
+        ("Kapat", "", lambda: etawol_main(["kapat"])),
+        ("Geri", "", None),
+    ])
+
+
 def _bios_eeprom_menu():
     return _menu_dongusu("BIOS EEPROM", [
         ("BIOS parolası", "", _bios_menu, True),
         ("MAC adresi", "", _mac_menu, True),
         ("Windows ürün anahtarı", "", _wkey_menu, True),
+        ("Ağdan uyandırma (WOL)", "", _wol_menu, True),
         ("Geri", "", None),
     ])
 
@@ -5227,6 +5397,81 @@ def _menu():
         ("Dokunmatik sürücü (Deneysel)", "", _touch_menu, True),
         ("Çıkış", "", None),
     ], ana=True)
+
+
+# ===================== geri bildirim (ntfy) =====================
+_NTFY_TOPIC = "eta-112"
+
+# Çıkışta gösterilen, geliştiriciyi motive edici mesaj. Son satır ile e/h sorusu
+# arasına bir boş satır konur (bkz. _exit_feedback).
+_MOTIVASYON = [
+    "Bu araç meşakkatli bir emeğin ürünüdür: Faz 1, Faz 2 Intel ve Faz 2 AMD",
+    "tahtalarında defalarca donanım EEPROM sökülüp lehimlendi ve uzun bir",
+    "tersine mühendislik çalışması yürütüldü. Küçük bir teşekkür, tavsiye ya",
+    "da uyarı bile geliştiriciyi motive eder.",
+]
+
+
+def _ntfy_gonder(mesaj, topic=_NTFY_TOPIC, timeout=15):
+    """Mesajı ntfy.sh/<topic>'e POST eder. Döner (ok: bool, bilgi: str)."""
+    import urllib.request
+    url = "https://ntfy.sh/" + topic
+    req = urllib.request.Request(
+        url, data=mesaj.encode("utf-8"), method="POST",
+        headers={"Title": "eta-112 geri bildirim", "Tags": "eta-112,linux,speech_balloon",
+                 "User-Agent": "eta-112"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            code = getattr(r, "status", None) or r.getcode()
+            return (200 <= int(code) < 300), "HTTP %s" % code
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)
+
+
+def _feedback_context():
+    """Geliştiriciye bağlam: kart/BIOS (kişisel veri değil). Alınamazsa boş."""
+    def _rd(p):
+        try:
+            with open(p) as f:
+                return f.read().strip()
+        except Exception:  # noqa: BLE001
+            return ""
+    s = (_rd("/sys/class/dmi/id/board_name") + " " +
+         _rd("/sys/class/dmi/id/bios_version")).strip()
+    return s
+
+
+def _exit_feedback():
+    """Ana menüden çıkarken geliştiriciye (Özgür Koca, ozgurkoca.com) ntfy ile mesaj
+    göndermek isteyip istemediğini sorar. Yalnız etkileşimli (tty) oturumda."""
+    try:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        print()
+        for ln in _MOTIVASYON:
+            print(D("  " + ln))
+        print()   # motive edici metnin son satırı ile e/h sorusu arasında boş satır
+        c = ask("  Geliştirici Özgür Koca'ya (ozgurkoca.com) bir mesaj bırakmak "
+                "ister misiniz? [e/H]: ")
+        if c.strip().lower() not in ("e", "evet", "y", "yes"):
+            return
+        print(D("  Mesajınız (tek satır). Boş bırakıp Enter'a basarsanız vazgeçilir."))
+        msg = ask("  > ").strip()
+        if not msg:
+            print(D("  Geri bildirim gönderilmedi."))
+            return
+        ctx = _feedback_context()
+        full = msg if not ctx else (msg + "\n\n[cihaz: " + ctx + "]")
+        ok, info = _ntfy_gonder(full)
+        if ok:
+            print("  " + G("Geri bildiriminiz gönderildi — teşekkürler!"))
+        else:
+            print("  " + Y("Gönderilemedi (" + info + "). İnternet bağlantınızı kontrol edin."))
+    except (EOFError, KeyboardInterrupt):
+        return
 
 
 def main():
@@ -5241,13 +5486,17 @@ def main():
         return etamac_main(argv[1:]) or 0
     if argv and argv[0] in ("wkey", "windows", "winkey", "seri"):
         return etawkey_main(argv[1:]) or 0
+    if argv and argv[0] in ("wol", "uyandirma"):
+        return etawol_main(argv[1:]) or 0
     if argv and argv[0] in ("dokunmatik", "touch", "tahta", "ekran"):
         return etatouch_main(argv[1:]) or 0
     if argv:
         if argv[0].startswith("-"):     # çıplak bayraklar -> kullanıcı modu (geriye uyum)
             return kps_main(argv) or 0
         die("Bilinmeyen komut: %s   ('eta-112.py --help')" % argv[0])
-    return _menu()
+    rc = _menu()
+    _exit_feedback()   # ana menüden çıkışta geliştiriciye geri bildirim sor (ntfy)
+    return rc
 
 
 if __name__ == "__main__":
