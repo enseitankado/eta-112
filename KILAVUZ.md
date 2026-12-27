@@ -281,8 +281,8 @@ sudo eta-112.py acilis ayarla once-disk      # önce disk, sonra USB (BIOS'un ke
   arkasına koyar. **Önce USB** seçilince listenin başına `ETA-112: once USB` adlı bir
   işaret girdisi konur; BIOS sonradan takılan belleği bunun arkasına, yani diskin önüne
   ekler. İşaret girdisi hiçbir aygıtı göstermez, BIOS onu geçip sıradakini dener.
-  Denenen tahtada bellek takılı değilken ETAP her zamanki gibi açıldı ve işaret silinmedi;
-  takılı bellekten açılış henüz denenmedi.
+  Bu tahtada denendi: "Önce USB" seçiliyken takılı bellekten açıldı, bellek çıkarılınca
+  ETAP her zamanki gibi açıldı.
 - **Önce disk** işaret girdisini siler.
 - USB'den açılış bu modelde bütünüyle kapatılamaz. **Önce disk** seçiliyken USB ancak
   disk açılmazsa ya da BIOS'un açılış menüsünden seçilirse denenir.
