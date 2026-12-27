@@ -763,6 +763,10 @@ PROFILES = {
         # (0x225 bayt). Canli dump'taki NVAR gecmisinde BIOS'tan yapilmis tek-ayar degisikligi
         # yalniz bu bayti 0->1 yapmis (2026-12-27).
         "wol_off": 0x21C, "wol_setup_boy": 0x225, "wol_ad": "Resume By PME",
+        # Acilis sirasi: IFR 'Set Boot Priority' altindaki 1st..8th Boot (16 bit, Setup 0x1DF-0x1ED).
+        # AMITSE (0x40fc) bu sirayi her legacy acilistan hemen once Setup'tan okuyup BBS tablosuna
+        # uygular; BootOrder/LegacyDevOrder bu siradan turetilmez, onlara dokunulmaz.
+        "acilis_off": 0x1DF, "acilis_sayi": 8,
         # Kapali (S5) tahtayi donanim saati alarmi acti: elle kurulan alarmla, 2026-12-27.
         # Yeni bir modelde gercekten acildigi gorulmeden bu anahtar EKLENMEZ.
         "saat_denendi": True,
@@ -2095,8 +2099,8 @@ def _wol_gecerli_banka(data, prof):
         if data[ffs+0x17]==0xF8: gecerli.append((ffs+0x18, hi))
     return gecerli[0] if len(gecerli)==1 else None
 
-def _wol_bayt_adresi(data, prof):
-    """(adres, None) ya da (None, hata): geçerli 'Setup' kopyasındaki WOL baytının yeri."""
+def _setup_adresi(data, prof):
+    """(adres, None) ya da (None, hata): geçerli bankadaki son 'Setup' kopyasının veri başlangıcı."""
     banka=_wol_gecerli_banka(data, prof)
     if not banka: return None, "geçerli NVRAM bankası belirlenemedi"
     boy=prof["wol_setup_boy"]; i,son=banka; kayit={}; baslar=[]
@@ -2118,7 +2122,13 @@ def _wol_bayt_adresi(data, prof):
         if i not in kayit or not kayit[i][1]&0x08: return None, "Setup zinciri kopuk"
     size,flags,_,doff=kayit[i]
     if not flags&0x80 or size-doff!=boy: return None, "Setup'ın son kopyası beklenen boyutta değil"
-    adr=i+doff+prof["wol_off"]
+    return i+doff, None
+
+def _wol_bayt_adresi(data, prof):
+    """(adres, None) ya da (None, hata): 'Setup' içindeki WOL baytının yeri."""
+    bas,hata=_setup_adresi(data, prof)
+    if hata: return None, hata
+    adr=bas+prof["wol_off"]
     if data[adr] not in (0,1): return None, "beklenmeyen değer 0x%02X" % data[adr]
     return adr, None
 
@@ -2141,19 +2151,58 @@ def _wol_hata(mesaj, **ek):
     if _JSON: return emit(dict({"ok":False,"error":mesaj},**ek),1)
     print(f"  {ERR} {R(mesaj)}"); return 1
 
-def _wol_hazirla():
-    """(profil, flash, adres, çıkış kodu). Kod None değilse iş orada biter."""
+def _setup_hazirla(anahtar, ad, bul):
+    """(profil, flash, adres, çıkış kodu). Kod None değilse iş orada biter.
+    anahtar: profilde ayarın yeri; bul(data, prof) -> (adres, hata)."""
     if os.geteuid()!=0: return None,None,None,_wol_hata("Bunun için 'sudo' gerekli.")
     prof,_=need_profile()
     if not prof: return None,None,None,_wol_hata("Desteklenmeyen model.")
-    if prof.get("wol_off") is None:
-        return None,None,None,_wol_hata("WOL ayarının yeri bu modelde henüz doğrulanmadı.")
+    if prof.get(anahtar) is None:
+        return None,None,None,_wol_hata(ad+" ayarının yeri bu modelde henüz doğrulanmadı.")
     if not _JSON: print(f"  {D('Flash okunuyor...')}",flush=True)
     data,_=flashrom_read(prof["chip"], show=False, ifd=(prof.get("flash_mode")=="ifd"))
     if data is None: return None,None,None,_wol_hata("Flash okunamadı.")
-    adr,hata=_wol_bayt_adresi(data, prof)
-    if hata: return None,None,None,_wol_hata("WOL ayarı bulunamadı: "+hata+".")
+    adr,hata=bul(data, prof)
+    if hata: return None,None,None,_wol_hata(ad+" ayarı bulunamadı: "+hata+".")
     return prof,data,adr,None
+
+def _wol_hazirla(): return _setup_hazirla("wol_off", "WOL", _wol_bayt_adresi)
+
+def _setup_onay():
+    """Flash yazmadan önceki ortak uyarı ve onay. -> bool"""
+    print(f"  {WARN} {Y('BIOS flash yazılır. Bitene kadar elektriği kesmeyin; yarıda kalırsa tahta açılmayabilir.')}")
+    try: ans=input(f"  Onaylıyorsanız {B('EVET')} yazın: ").strip()
+    except EOFError: ans=""
+    if ans!="EVET": print(Y("  İptal edildi.")); return False
+    return True
+
+def _setup_yaz(prof, data, adr, yeni, onek):
+    """Setup'ta adr'den başlayan baytları 'yeni' yapar: yedekle, yaz, bütün flash'ı geri oku.
+    (yedek yolu, None) ya da (yedek yolu, hata çıkış kodu)."""
+    # Yedek BIOS parolasını da içerir: yalnız root okuyabilir.
+    yedek=os.path.join(WOL_YEDEK_DIZIN, time.strftime(onek+"-oncesi-%Y%m%d-%H%M%S.bin"))
+    try:
+        os.makedirs(WOL_YEDEK_DIZIN, mode=0o700, exist_ok=True)
+        with open(os.open(yedek, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600),"wb") as f:
+            f.write(data); f.flush(); os.fsync(f.fileno())
+    except OSError as e: return None,_wol_hata(f"Yedek alınamadı, yazılmadı: {e}")
+    new=bytearray(data); new[adr:adr+len(yeni)]=yeni
+    img=tempfile.NamedTemporaryFile(prefix="etasetup_",suffix=".bin",delete=False).name
+    ifd=(prof.get("flash_mode")=="ifd")
+    if not _JSON: print(f"  Yedek: {yedek}\n  {D('Yazılıyor...')}",flush=True)
+    try:
+        with open(img,"wb") as f: f.write(new)
+        wok,_=flashrom_write(prof["chip"], img, show=False, ifd=ifd)
+    finally:
+        try: os.remove(img)
+        except OSError: pass
+    if not _JSON: print(f"  {D('Doğrulanıyor...')}",flush=True)
+    rb,_=flashrom_read(prof["chip"], show=False, ifd=ifd)
+    if not wok or rb!=bytes(new):
+        if rb==data: return yedek,_wol_hata("Yazılamadı; BIOS değişmedi.", changed=False, backup=yedek)
+        return yedek,_wol_hata("Doğrulama tutmadı. TAHTAYI KAPATMAYIN; yedeği geri yazın: "+yedek,
+                               changed=True, verified=False, backup=yedek)
+    return yedek,None
 
 def cmd_wol_oku(a):
     prof,data,adr,kod=_wol_hazirla()
@@ -2176,33 +2225,9 @@ def cmd_wol_yaz(a):
     if not a.yes:
         if _JSON: return _wol_hata("onay gerekli (--yes)")
         print(f"\n  BIOS'ta ağdan uyandırma {B('AÇILACAK' if a.deger else 'KAPATILACAK')}.")
-        print(f"  {WARN} {Y('BIOS flash yazılır. Bitene kadar elektriği kesmeyin; yarıda kalırsa tahta açılmayabilir.')}")
-        try: ans=input(f"  Onaylıyorsanız {B('EVET')} yazın: ").strip()
-        except EOFError: ans=""
-        if ans!="EVET": print(Y("  İptal edildi.")); return 0
-    # Yedek BIOS parolasını da içerir: yalnız root okuyabilir.
-    yedek=os.path.join(WOL_YEDEK_DIZIN, time.strftime("wol-oncesi-%Y%m%d-%H%M%S.bin"))
-    try:
-        os.makedirs(WOL_YEDEK_DIZIN, mode=0o700, exist_ok=True)
-        with open(os.open(yedek, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600),"wb") as f:
-            f.write(data); f.flush(); os.fsync(f.fileno())
-    except OSError as e: return _wol_hata(f"Yedek alınamadı, yazılmadı: {e}")
-    new=bytearray(data); new[adr]=a.deger
-    img=tempfile.NamedTemporaryFile(prefix="etawol_",suffix=".bin",delete=False).name
-    ifd=(prof.get("flash_mode")=="ifd")
-    if not _JSON: print(f"  Yedek: {yedek}\n  {D('Yazılıyor...')}",flush=True)
-    try:
-        with open(img,"wb") as f: f.write(new)
-        wok,_=flashrom_write(prof["chip"], img, show=False, ifd=ifd)
-    finally:
-        try: os.remove(img)
-        except OSError: pass
-    if not _JSON: print(f"  {D('Doğrulanıyor...')}",flush=True)
-    rb,_=flashrom_read(prof["chip"], show=False, ifd=ifd)
-    if not wok or rb!=bytes(new):
-        if rb==data: return _wol_hata("Yazılamadı; BIOS değişmedi.", changed=False, backup=yedek)
-        return _wol_hata("Doğrulama tutmadı. TAHTAYI KAPATMAYIN; yedeği geri yazın: "+yedek,
-                         changed=True, verified=False, backup=yedek)
+        if not _setup_onay(): return 0
+    yedek,kod=_setup_yaz(prof, data, adr, bytes([a.deger]), "wol")
+    if kod is not None: return kod
     if _JSON: return emit({"ok":True,"changed":True,"verified":True,"wol":bool(a.deger),"backup":yedek})
     print(f"  {OK} {G('Ağdan uyandırma '+('açıldı' if a.deger else 'kapatıldı')+' ve doğrulandı.')}")
     print(f"  {Y('Etkili olması için yeniden başlatın.')}")
@@ -2226,6 +2251,107 @@ def etawol_main(argv):
     if cmd in ("ac","aç","on"):       a.deger=1; return cmd_wol_yaz(a)
     if cmd in ("kapat","off"):        a.deger=0; return cmd_wol_yaz(a)
     die("Bilinmeyen wol komutu: %s   (oku|ac|kapat)" % cmd)
+
+
+# ===================== BÖLÜM 4ç: AÇILIŞ SIRASI (etaacilis) =====================
+# BIOS'taki "Set Boot Priority" listesi. WOL ile aynı 'Setup' kaydındadır, aynı yoldan yazılır.
+# Listede olmayan aygıt türünü BIOS "buradan açma" diye işaretler: "kapalı" gerçekten kapatır.
+# USB bellekler bu BIOS'ta çoğunlukla "USB KEY" değil "USB Hard Disk" sayılır; hazır sıralar
+# bu yüzden bütün USB türlerini birlikte taşır.
+ACILIS_KAPALI = 8
+ACILIS_AYGIT = [   # sıra = BIOS'taki değer: (komut adı, görünen ad)
+    ("cd", "CD/DVD"), ("disk", "Disk"), ("usb-disket", "USB disket"), ("usb-cd", "USB CD/DVD"),
+    ("usb-disk", "USB disk ve bellek"), ("usb-bellek", "USB bellek (USB KEY)"), ("ag", "Ağ (PXE)"), ("uefi", "UEFI")]
+ACILIS_HAZIR = {
+    "once-usb":    ("Önce USB, sonra disk", [4, 5, 3, 1, 0, 7, 6, 2]),
+    "once-disk":   ("Önce disk, sonra USB", [1, 4, 5, 3, 0, 7, 6, 2]),
+    "yalniz-disk": ("Yalnız disk (USB, CD ve ağdan açılmaz)", [1]),
+}
+
+def _acilis_adresi(data, prof):
+    """(adres, None) ya da (None, hata): 'Setup' içindeki sıra listesinin yeri."""
+    bas,hata=_setup_adresi(data, prof)
+    if hata: return None, hata
+    adr=bas+prof["acilis_off"]; sira=_acilis_coz(data, adr, prof)
+    acik=[x for x in sira if x!=ACILIS_KAPALI]
+    if any(x>ACILIS_KAPALI for x in sira) or len(set(acik))!=len(acik):
+        return None, "beklenmeyen sıra "+str(sira)
+    return adr, None
+
+def _acilis_coz(data, adr, prof):
+    return list(struct.unpack("<%dH" % prof["acilis_sayi"], data[adr:adr+2*prof["acilis_sayi"]]))
+
+def _acilis_yazdir(sira):
+    acik=[x for x in sira if x!=ACILIS_KAPALI]
+    for i,x in enumerate(acik,1): print(f"    {i}. {ACILIS_AYGIT[x][1]}")
+    kapali=[ACILIS_AYGIT[x][1] for x in range(len(ACILIS_AYGIT)) if x not in acik]
+    if kapali: print(D("    Kapalı: "+", ".join(kapali)))
+
+def _acilis_sira_coz(metin):
+    """'once-usb' ya da 'usb-disk,disk' -> (değer listesi, None) / (None, hata)."""
+    metin=metin.strip().lower()
+    if metin in ACILIS_HAZIR: return list(ACILIS_HAZIR[metin][1]), None
+    adlar={k:i for i,(k,_) in enumerate(ACILIS_AYGIT)}
+    parca=metin.replace(","," ").split()
+    if not parca: return None, "Sıra boş."
+    bilinmeyen=[p for p in parca if p not in adlar]
+    if bilinmeyen: return None, "Bilinmeyen aygıt: "+", ".join(bilinmeyen)+". Aygıtlar: "+", ".join(adlar)
+    if len(set(parca))!=len(parca): return None, "Aynı aygıt iki kez yazıldı."
+    return [adlar[p] for p in parca], None
+
+def cmd_acilis_oku():
+    prof,data,adr,kod=_setup_hazirla("acilis_off", "Açılış sırası", _acilis_adresi)
+    if kod is not None: return kod
+    sira=_acilis_coz(data, adr, prof)
+    if _JSON: return emit({"ok":True,"order":[ACILIS_AYGIT[x][0] for x in sira if x!=ACILIS_KAPALI]})
+    print("\n  BIOS'taki açılış sırası:"); _acilis_yazdir(sira)
+    return 0
+
+def cmd_acilis_yaz(sira, yes=False):
+    # Çalışan sistemin açıldığı tür listede kalmalı; yoksa tahta kendi sistemini açamaz.
+    gerek=7 if os.path.isdir("/sys/firmware/efi") else 1
+    if gerek not in sira:
+        return _wol_hata(f"Sırada '{ACILIS_AYGIT[gerek][0]}' olmalı; yoksa tahta kendi sistemini açamaz.")
+    prof,data,adr,kod=_setup_hazirla("acilis_off", "Açılış sırası", _acilis_adresi)
+    if kod is not None: return kod
+    if len(sira)>prof["acilis_sayi"]: return _wol_hata("Sıra çok uzun.")
+    eski=_acilis_coz(data, adr, prof)
+    acik=lambda l: [x for x in l if x!=ACILIS_KAPALI]
+    if acik(eski)==sira:
+        if _JSON: return emit({"ok":True,"changed":False,"order":[ACILIS_AYGIT[x][0] for x in sira]})
+        print(Y("  Açılış sırası zaten böyle.")); return 0
+    if not yes:
+        if _JSON: return _wol_hata("onay gerekli (--yes)")
+        print("\n  Şimdiki sıra:"); _acilis_yazdir(eski)
+        print(f"\n  {B('Yeni sıra')}:"); _acilis_yazdir(sira)
+        if not _setup_onay(): return 0
+    tam=sira+[ACILIS_KAPALI]*(prof["acilis_sayi"]-len(sira))
+    yedek,kod=_setup_yaz(prof, data, adr, struct.pack("<%dH" % len(tam), *tam), "acilis")
+    if kod is not None: return kod
+    if _JSON: return emit({"ok":True,"changed":True,"verified":True,"order":[ACILIS_AYGIT[x][0] for x in sira],"backup":yedek})
+    print(f"  {OK} {G('Açılış sırası yazıldı ve doğrulandı.')}")
+    print(f"  {Y('Etkili olması için yeniden başlatın.')}")
+    return 0
+
+def etaacilis_main(argv):
+    global _JSON
+    args=list(argv)
+    if "--json" in args: _JSON=True; args=[x for x in args if x!="--json"]
+    if "-h" in args or "--help" in args or args[:1]==["yardim"]:
+        print(B("eta-112.py acilis")+" — BIOS'taki açılış (boot) sırası")
+        print("  eta-112.py acilis oku                        # şimdiki sıra")
+        for k,(ad,_) in ACILIS_HAZIR.items(): print("  eta-112.py acilis ayarla %-19s # %s" % (k, ad))
+        print("  eta-112.py acilis ayarla usb-disk,disk       # kendi sıranız; yazılmayan aygıt kapanır")
+        print("  Aygıtlar: "+", ".join(k for k,_ in ACILIS_AYGIT))
+        print("  --yes onayı atlar, --json makine-okur çıktı verir (yazmada --yes gerekir)")
+        return 0
+    yes=any(x in ("--yes","-y") for x in args); args=[x for x in args if x not in ("--yes","-y")]
+    cmd=args.pop(0) if args else "oku"
+    if cmd in ("oku","read","durum") and not args: return cmd_acilis_oku()
+    if cmd in ("ayarla","set") and args:
+        sira,hata=_acilis_sira_coz(",".join(args))
+        return _wol_hata(hata) if hata else cmd_acilis_yaz(sira, yes)
+    die("Bilinmeyen acilis komutu: %s   (oku|ayarla <sıra>)" % " ".join([cmd]+args))
 
 
 # ===================== BÖLÜM 4c: SAATLE AÇILMA / RTC ALARMI (etasaat) =====================
@@ -5221,7 +5347,7 @@ def _unified_usage():
     print()
     print(rule)
     print(B("  KULLANIM"))
-    print(row("", "", "etkileşimli menü (kullanıcı / BIOS / MAC / wkey / WOL / dokunmatik / saat)"))
+    print(row("", "", "etkileşimli menü (kullanıcı / BIOS / MAC / wkey / WOL / açılış / dokunmatik / saat)"))
     print()
     print(Cy("  Komutlar")+"   "+D("ayrıntılı yardım: ")+G("eta-112.py <komut> -h"))
     print(row("kullanici [...]", G("kullanici")+" "+D("[...]"), "OS kullanıcı parolasını sıfırla"))
@@ -5234,6 +5360,8 @@ def _unified_usage():
     sub("read · set <ANAHTAR> · --json")
     print(row("wol <komut>", G("wol")+" "+D("<komut>"), "BIOS'ta ağdan uyandırmayı oku / aç / kapat"))
     sub("oku · ac · kapat · --json")
+    print(row("acilis <komut>", G("acilis")+" "+D("<komut>"), "BIOS'taki açılış sırasını oku / değiştir"))
+    sub("oku · ayarla <once-usb|once-disk|yalniz-disk|sıra> · --json")
     print(row("saat <komut>", G("saat")+" "+D("<komut>"), "tahtayı belirli saatte kendiliğinden aç"))
     sub("oku · ayarla <SS:DD> [--gunler ...] [--yes] · kapat · --json")
     print()
@@ -5734,6 +5862,24 @@ def _wol_menu():
     ])
 
 
+def _acilis_sor():
+    """Aygıtları numarayla sıralatır."""
+    print("  Aygıtlar:")
+    for i,(_,ad) in enumerate(ACILIS_AYGIT,1): print(f"    {i}. {ad}")
+    s=ask("  Sırayla numaraları yazın (örneğin 5,6,2); yazmadıklarınız kapanır: ").replace(","," ").split()
+    if not s or any(not x.isdigit() or not 1<=int(x)<=len(ACILIS_AYGIT) for x in s):
+        err("Numaralar 1-%d arasında olmalı." % len(ACILIS_AYGIT)); return 1
+    return etaacilis_main(["ayarla", ",".join(ACILIS_AYGIT[int(x)-1][0] for x in s)])
+
+
+def _acilis_menu():
+    return _menu_dongusu("Açılış sırası", [("Sırayı oku", "", lambda: etaacilis_main(["oku"]))] + [
+        (ad, "", lambda k=k: etaacilis_main(["ayarla", k])) for k,(ad,_) in ACILIS_HAZIR.items()] + [
+        ("Kendim sıralayacağım", "", _acilis_sor),
+        ("Geri", "", None),
+    ])
+
+
 def _saat_sor():
     """Saati ve günleri sorar, ayarlar. Boş saat önceki saati korur."""
     try: eski = _saat()["ayar_oku"]()
@@ -5765,6 +5911,7 @@ def _bios_eeprom_menu():
         ("MAC adresi", "", _mac_menu, True),
         ("Windows ürün anahtarı", "", _wkey_menu, True),
         ("Ağdan uyandırma (WOL)", "", _wol_menu, True),
+        ("Açılış sırası", "", _acilis_menu, True),
         ("Geri", "", None),
     ])
 
@@ -5868,6 +6015,8 @@ def main():
         return etawkey_main(argv[1:]) or 0
     if argv and argv[0] in ("wol", "uyandirma"):
         return etawol_main(argv[1:]) or 0
+    if argv and argv[0] in ("acilis", "açılış", "boot"):
+        return etaacilis_main(argv[1:]) or 0
     if argv and argv[0] in ("saat", "saatle", "alarm", "rtc"):
         return etasaat_main(argv[1:]) or 0
     if argv and argv[0] in ("dokunmatik", "touch", "tahta", "ekran"):

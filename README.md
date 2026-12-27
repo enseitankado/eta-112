@@ -5,11 +5,11 @@
 ![Python](https://img.shields.io/badge/python-3-blue)
 
 Pardus ETAP akıllı tahtalarda kullanıcı hesaplarının parolasını sıfırlar; BIOS
-parolasını, MAC adresini ve Windows ürün anahtarını okur ve değiştirir; Faz 1
-tahtada BIOS'un ağdan uyandırma (WOL) ayarını açıp kapatır. Kapalı tahtayı seçtiğiniz
-gün ve saatte kendiliğinden açar. Dokunmatik kalibrasyon sorununu düzelten sürücü
-sürümünü bulmaya da yardım eder. Kurulum gerektirmez, canlı (USB) ortamdan da çalışan
-sistemden de tek komutla açılır.
+parolasını, MAC adresini ve Windows ürün anahtarını okur ve değiştirir; Faz 1 tahtada
+BIOS'un ağdan uyandırma (WOL) ayarını ve açılış sırasını değiştirir. Kapalı tahtayı
+seçtiğiniz gün ve saatte kendiliğinden açar. Dokunmatik kalibrasyon sorununu düzelten
+sürücü sürümünü bulmaya da yardım eder. Kurulum gerektirmez, canlı (USB) ortamdan da
+çalışan sistemden de tek komutla açılır.
 
 Bu depo yalnızca Linux içindir. BIOS/EEPROM işlevlerini Windows üzerinde
 kullanacaksanız [eta-112-win](https://github.com/enseitankado/eta-112-win) deposuna
@@ -49,6 +49,7 @@ flowchart LR
     M --> W["Windows ürün anahtarı"]
     M --> A["MAC adresi"]
     M --> U["Ağdan uyandırma (WOL)"]
+    M --> O["Açılış sırası"]
     M --> D["Dokunmatik sürücü"]
     M --> Z["Saatle açılma"]
     K -->|"hedef kurulumun chpasswd aracı"| S[("Diskteki kurulum")]
@@ -63,6 +64,7 @@ flowchart LR
     W -->|"flashrom, ACPI MSDM tablosu"| F
     A -->|"rtnicpg"| E
     U -->|"flashrom, Setup kaydı"| F
+    O -->|"flashrom, Setup kaydı"| F
 ```
 
 BIOS'a yazan işlemler önce flash'ı okur, yalnızca gereken baytları değiştirir, yazar
@@ -71,9 +73,9 @@ ve sonra geri okuyup doğrular. MAC yazımı da geri okunarak doğrulanır.
 ## Desteklenen donanımlar
 
 BIOS parolası, MAC adresi ve Windows ürün anahtarı işlevleri yalnızca bu modellerde
-çalışır. Model tanınmazsa araç işlem yapmaz. Ağdan uyandırma ayarı şimdilik yalnızca
-Faz 1 (VESTEL 14MB24A) tahtada desteklenir. Saatle açılma şimdilik
-yalnızca Faz 1 tahtada denendi; araç diğer modellerde uyarır ve onay ister.
+çalışır. Model tanınmazsa araç işlem yapmaz. Ağdan uyandırma ve açılış sırası şimdilik
+yalnızca Faz 1 (VESTEL 14MB24A) tahtada desteklenir. Saatle açılma şimdilik yalnızca Faz
+1 tahtada denendi; araç diğer modellerde uyarır ve onay ister.
 
 <!-- DESTEKLENEN-DONANIM:START (otomatik üretilir — tablo biçimi; elle düzenlemeyin) -->
 | Faz / Model | Anakart | İşlemci | BIOS | Adet | Oran |
@@ -94,7 +96,8 @@ yalnızca Faz 1 tahtada denendi; araç diğer modellerde uyarır ve onay ister.
   ([ayrıntı](KILAVUZ.md#bios-eeprom--windows-ürün-anahtarı)).
 - Ağdan uyandırma ayarı flash'a yazılır; yazma sürerken elektrik kesilmemeli ve
   değişiklik yeniden başlatınca etkili olur
-  ([ayrıntı](KILAVUZ.md#bios-eeprom--ağdan-uyandırma-wol)).
+  ([ayrıntı](KILAVUZ.md#bios-eeprom--ağdan-uyandırma-wol)). Açılış sırası da aynı yoldan
+  yazılır ([ayrıntı](KILAVUZ.md#bios-eeprom--açılış-sırası)).
 - Saatle açılma için tahtanın fişi takılı kalmalıdır; ayar tahtanın kendi sisteminde
   yapılır, canlı (USB) ortamda yapılamaz ([ayrıntı](KILAVUZ.md#saatle-açılma)).
 - Dokunmatik sürücü bölümü deneyseldir; dokunmatiği çalışmaz hale getirebilir ya da
@@ -108,7 +111,7 @@ yalnızca Faz 1 tahtada denendi; araç diğer modellerde uyarır ve onay ister.
 |---|---|
 | [KILAVUZ.md](KILAVUZ.md) | Tüm menüler, ekran görüntüleri ve komut satırı örnekleri |
 | [Kullanıcı hesapları](KILAVUZ.md#kullanıcı-hesapları) | Kurulu sistemdeki bir hesabın parolasını sıfırlama |
-| [BIOS EEPROM](KILAVUZ.md#bios-eeprom) | BIOS parolası, MAC adresi, Windows ürün anahtarı ve ağdan uyandırma |
+| [BIOS EEPROM](KILAVUZ.md#bios-eeprom) | BIOS parolası, MAC adresi, Windows ürün anahtarı, ağdan uyandırma ve açılış sırası |
 | [Dokunmatik sürücü](KILAVUZ.md#dokunmatik-sürücü) | Sürüm deneme, kalibrasyon okuma ve ekrandan kalibrasyon |
 | [Saatle açılma](KILAVUZ.md#saatle-açılma) | Tahtayı belirli gün ve saatte kendiliğinden açma |
 | [dokunmatik/README.md](dokunmatik/README.md) | Sürücü arşivi, sürüm matrisi ve deneme sırası |

@@ -14,11 +14,13 @@ sistemden de kullanılabilir.
 - **MAC adresi** — onboard MAC'i okur, doğrular ve Realtek eFuse'una kalıcı yazar.
 - **Windows ürün anahtarı** — BIOS'taki OEM anahtarı (ACPI MSDM) okur ve değiştirir.
 - **Ağdan uyandırma (WOL)** — BIOS'taki ayarı okur, açar, kapatır (yalnız Faz 1).
+- **Açılış sırası** — BIOS'un tahtayı önce nereden (disk, USB...) açacağını okur ve
+  değiştirir (yalnız Faz 1).
 - **Dokunmatik sürücü** — `eta-touchdrv` sürümlerini sırayla deneyip kalibrasyon
   sorununu düzelteni bulur; panelin EEPROM kalibrasyonunu okur ve karşılaştırır.
 - **Saatle açılma** — kapalı tahtayı seçilen gün ve saatte kendiliğinden açar.
 
-BIOS parolası, MAC adresi, Windows ürün anahtarı ve ağdan uyandırma firmware/donanım seviyesindedir —
+BIOS parolası, MAC adresi, Windows ürün anahtarı, ağdan uyandırma ve açılış sırası firmware/donanım seviyesindedir —
 disk silinse de kalıcıdır ve yalnızca **desteklenen modellerde** çalışır.
 
 ---
@@ -87,7 +89,7 @@ doğrulanır**. Bitince hedef disk serbest bırakılır.
 
 ### BIOS EEPROM
 
-Firmware ve donanım seviyesindeki dört işlev:
+Firmware ve donanım seviyesindeki beş işlev:
 
 ```
   ETA-112 > BIOS EEPROM
@@ -96,6 +98,7 @@ Firmware ve donanım seviyesindeki dört işlev:
     2 MAC adresi
     3 Windows ürün anahtarı
     4 Ağdan uyandırma (WOL)
+    5 Açılış sırası
       Geri
 ────────────────────────────────────────────────────────────
   ↑/↓ gez · Enter seç · 1-9 doğrudan · Esc geri
@@ -208,6 +211,46 @@ sudo eta-112.py wol kapat    # kapat
 - Yazmadan önce onay sorulur ve BIOS'un yedeği `/var/backups/eta-112-bios/` dizinine
   alınır. Yedek BIOS parolasını da içerir, bu yüzden yalnız root okuyabilir; paylaşmayın.
 - Ayarın tek baytı değişir, sonra BIOS geri okunup bütünüyle karşılaştırılır.
+- ⚠ Yazma sürerken elektriği kesmeyin; yarıda kalırsa tahta açılmayabilir.
+- Değişiklik **yeniden başlatınca** etkili olur.
+
+---
+
+### BIOS EEPROM → Açılış sırası
+
+```
+  ETA-112 > BIOS EEPROM > Açılış sırası
+────────────────────────────────────────────────────────────
+  ▸ 1 Sırayı oku
+    2 Önce USB, sonra disk
+    3 Önce disk, sonra USB
+    4 Yalnız disk (USB, CD ve ağdan açılmaz)
+    5 Kendim sıralayacağım
+      Geri
+────────────────────────────────────────────────────────────
+  ↑/↓ gez · Enter seç · 1-9 doğrudan · Esc geri
+```
+
+BIOS'un tahtayı açarken hangi aygıtı önce deneyeceğini belirler. BIOS ekranındaki yeri
+**Boot → Set Boot Priority**. Şimdilik yalnızca **Faz 1 (VESTEL 14MB24A, BIOS 4.6.5)**
+tahtada çalışır.
+
+```bash
+sudo eta-112.py acilis oku                   # şimdiki sıra
+sudo eta-112.py acilis ayarla once-usb       # önce USB, sonra disk
+sudo eta-112.py acilis ayarla yalniz-disk    # yalnız diskten açılır
+sudo eta-112.py acilis ayarla usb-disk,disk  # kendi sıranız
+```
+
+- Sıraya yazmadığınız aygıtlar **kapatılır**; tahta onlardan açılmaz.
+- USB bellekler bu BIOS'ta çoğunlukla "USB KEY" değil **"USB Hard Disk"** (`usb-disk`)
+  sayılır. Hazır sıralarda bütün USB türleri birlikte durur; kendi sıranızı yazarken
+  ikisini de ekleyin.
+- Tahtanın şu an açıldığı aygıt sıradan çıkarılamaz; araç böyle bir sırayı reddeder.
+- **Yalnız disk** seçilince USB ile kurtarma ya da kurulum yapılamaz. Gerekince sırayı
+  bu araçla ya da BIOS ekranından geri değiştirin.
+- Yazma WOL ayarındaki gibidir: onay sorulur, BIOS'un yedeği `/var/backups/eta-112-bios/`
+  dizinine alınır, yalnız sıra listesi değişir ve BIOS geri okunup karşılaştırılır.
 - ⚠ Yazma sürerken elektriği kesmeyin; yarıda kalırsa tahta açılmayabilir.
 - Değişiklik **yeniden başlatınca** etkili olur.
 
@@ -389,6 +432,6 @@ Bilmeniz gerekenler:
 ## Notlar
 
 - Araç **root** ister (`sudo`).
-- Menüsüz de kullanılabilir: `eta-112.py <kullanici|bios|mac|wkey|wol|dokunmatik|saat> --help`
+- Menüsüz de kullanılabilir: `eta-112.py <kullanici|bios|mac|wkey|wol|acilis|dokunmatik|saat> --help`
 - Geliştirirken: `eta-112.py` değiştirilince `./gom.sh` çalıştırılmalı — `baslat.sh`
   Python kaynağını gömülü taşır.
