@@ -811,6 +811,10 @@ PROFILES = {
         "saat_denendi": True,
         # Acilis sirasi sabit bir tur listesi degil, standart UEFI BootOrder'dir (bkz. BOLUM 4ç).
         "acilis_uefi": True,
+        # Agdan acilis (PXE): SnpDxe bu degiskenin ilk bayti 1 degilse yuklenmez. Bayt 1 IPv4, bayt 2
+        # IPv6 girdisini actirir. IFR'da 'Network Stack' menusu var ama BIOS ekraninda gizli
+        # (SuppressIf True); yalniz buradan acilir.
+        "ag_glob": "/sys/firmware/efi/efivars/NetworkStackVar-d1405d16-7afc-4695-bb12-41459d3695a2",
         # MAC OUI beyaz listesi (hazirda): yalniz Vestel 00:09:DF. etapi/all_boards.json'a gore
         # Faz2 AMD (motherboard_id=9, 53.720 cihaz) %99.83 00:09:DF; kalan <%0.2 degisim/gurultu.
         "mac_ouis": {"00:09:DF": "Vestel Elektronik"},
@@ -2427,7 +2431,15 @@ EFI_ISARET_YOLU = bytes.fromhex("04031400") + bytes.fromhex("0d9c4dba227c4dbd9c1
 _EFI_KABUK = bytes.fromhex("5cb9235026db9b42a648bd47664c8012")     # AMI "Built-in EFI Shell"
 _EFI_TUR_AD = {"disk": "Disk", "usb": "USB", "cd": "CD/DVD", "ag": "Ağ (PXE)", "kabuk": "EFI kabuğu",
                "isaret": "Önce USB işareti", "diger": "Diğer"}
-EFI_HAZIR = {k: ACILIS_HAZIR[k][0] for k in ("once-usb", "once-disk")}
+# Ağdan açılış açıkken BIOS kendisi bir PXE girdisi ekler ve onu da işaretin arkasına koyar. Yeni takılan
+# USB o zaman PXE girdisinin arkasına düşer; bu yüzden 'önce USB' ağ kapalıyken geçerlidir.
+EFI_HAZIR = {   # ad: (görünen ad, tür sırası, işaret girdisi, ağdan açılış)
+    "once-usb":  (ACILIS_HAZIR["once-usb"][0],  ("usb","disk"),      True,  False),
+    "once-disk": (ACILIS_HAZIR["once-disk"][0], ("disk","usb"),      False, False),
+    "once-ag":   ("Önce ağ (PXE), sonra USB ve disk", ("ag","usb","disk"), True,  True),
+    "disk-ag":   ("Önce disk, sonra ağ (PXE) ve USB", ("disk","ag","usb"), False, True),
+}
+EFI_AG_ACIK, EFI_AG_KAPALI = b"\1\1\0", b"\0\1\1"      # yığın, IPv4, IPv6 (kapalı: BIOS varsayılanı)
 
 def _efi_yol(ad): return os.path.join(EFI_DIZIN, ad+"-"+EFI_KURESEL)
 
@@ -2444,6 +2456,16 @@ def _efi_yaz(ad, veri):
         if os.write(fd, struct.pack("<I",7)+veri)!=4+len(veri): raise OSError("eksik yazıldı")
     finally: os.close(fd)
     if _efi_oku(ad)!=veri: raise OSError(ad+" geri okunamadı")
+
+def _efi_ag():
+    """Ağdan açılış değişkeni -> (yol, ham veri) ya da (None, None)."""
+    try: p=match_profile(_dmi_sysfs())
+    except (OSError, ValueError): p=None
+    yol=(p or {}).get("ag_glob")
+    try:
+        with open(yol,"rb") as f: b=f.read()
+    except (OSError, TypeError): return None,None
+    return (yol,b) if len(b)==8 and max(b[4:7])<=1 else (None,None)
 
 def _efi_disk_usb_mi(imza):
     """GPT bölüm kimliği bu tahtada takılı bir USB aygıtına mı ait? Bölüm yoksa None."""
@@ -2485,9 +2507,10 @@ def _efi_liste():
     return out,None
 
 def _efi_yazdir(liste):
-    i=0
+    i=0; turler=[g["tur"] for g in liste]
+    agdan_sonra="ag" in turler and "disk" not in turler[:turler.index("ag")]
     for g in liste:
-        if g["tur"]=="isaret": print(f"    {D('*  Takılan USB bellek buraya eklenir')}"); continue
+        if g["tur"]=="isaret": print(f"    {D('*  Takılan USB bellek '+('ağın arkasına' if agdan_sonra else 'buraya')+' eklenir')}"); continue
         i+=1; print(f"    {i}. {_EFI_TUR_AD[g['tur']]:10} {D(g['ad'])}"+("" if g["etkin"] else Y("  (kapalı)")))
 
 def _efi_once_usb_mi(liste):
@@ -2509,61 +2532,79 @@ def _efi_hazirla():
 def cmd_efi_oku():
     liste,kod=_efi_hazirla()
     if kod is not None: return kod
-    if _JSON: return emit({"ok":True,"uefi":True,"usb_first":_efi_once_usb_mi(liste),"order":_efi_json(liste)})
+    ag=_efi_ag()[1]; acik=None if ag is None else ag[4]==1
+    girdi=any(g["tur"]=="ag" for g in liste)
+    if _JSON: return emit({"ok":True,"uefi":True,"usb_first":_efi_once_usb_mi(liste) and not acik,"pxe":acik,"order":_efi_json(liste)})
     print("\n  BIOS'taki açılış sırası:"); _efi_yazdir(liste)
+    if acik is not None:
+        print("  Ağdan açılış (PXE): "+(G("AÇIK") if acik else "KAPALI")+
+              ("" if acik==girdi else D("  (liste bir sonraki açılışta güncellenir)")))
     if any(g["tur"]=="isaret" for g in liste) and not _efi_once_usb_mi(liste):
-        print(f"  {WARN} {Y('Disk yeniden başa alınmış (örneğin sistem güncellemesiyle). USB önce denensin istiyorsanız sırayı yeniden ayarlayın.')}")
+        print(f"  {WARN} {Y('Disk yeniden başa alınmış (örneğin sistem güncellemesiyle). USB ya da ağ önce denensin istiyorsanız sırayı yeniden ayarlayın.')}")
     return 0
 
 def cmd_efi_ayarla(secim, yes=False):
     if secim not in EFI_HAZIR:
         if secim=="yalniz-disk":
             return _wol_hata("Bu modelde USB'den açılış kapatılamaz: BIOS takılan belleği listeye kendisi ekler. "
-                             "'once-disk' seçilirse USB ancak disk açılmazsa denenir.")
+                             "'once-disk' seçilirse USB ancak disk açılmazsa denenir, ağdan açılış da kapanır.")
         return _wol_hata("Bu modelde seçenekler: "+", ".join(EFI_HAZIR))
     liste,kod=_efi_hazirla()
     if kod is not None: return kod
     if not any(g["tur"]=="disk" and g["etkin"] for g in liste):
         return _wol_hata("Listede tahtanın kendi diski bulunamadı; sıra değiştirilmedi.")
+    gorunen,once,isaretli,ag=EFI_HAZIR[secim]
+    ag_yol,ag_eski=_efi_ag()
+    if ag and not ag_yol: return _wol_hata("Bu tahtada ağdan açılış ayarı bulunamadı; sıra değiştirilmedi.")
+    ag_yeni=ag_eski and ag_eski[:4]+(EFI_AG_ACIK if ag else EFI_AG_KAPALI)+ag_eski[7:]
+    if ag_yol and (ag_eski[4]==1)==ag: ag_yeni=ag_eski               # zaten istenen durumda
     isaret=[g for g in liste if g["tur"]=="isaret"]; kalan=[g for g in liste if g["tur"]!="isaret"]
-    once=("usb","disk") if secim=="once-usb" else ("disk","usb")
     puan=lambda g: once.index(g["tur"]) if g["tur"] in once else 9 if g["tur"]=="kabuk" else 5
     yeni=sorted(kalan,key=puan)
     yeni_isaret=None
-    if secim=="once-usb":
+    if isaretli:
         if isaret: yeni=isaret[:1]+yeni
         else:
             no=next(n for n in range(0x10,0x1000) if _efi_oku("Boot%04X" % n) is None)
             yeni_isaret={"no":no,"ad":EFI_ISARET_AD,"etkin":True,"tur":"isaret"}; yeni=[yeni_isaret]+yeni
-    if [g["no"] for g in yeni]==[g["no"] for g in liste]:
-        if _JSON: return emit({"ok":True,"changed":False,"order":_efi_json(liste)})
+    if [g["no"] for g in yeni]==[g["no"] for g in liste] and ag_yeni==ag_eski:
+        if _JSON: return emit({"ok":True,"changed":False,"pxe":ag,"order":_efi_json(liste)})
         print(Y("  Açılış sırası zaten böyle.")); return 0
     if not yes:
         if _JSON: return _wol_hata("onay gerekli (--yes)")
         print("\n  Şimdiki sıra:"); _efi_yazdir(liste)
-        print(f"\n  {B('Yeni sıra')}:"); _efi_yazdir(yeni)
+        print(f"\n  {B('Yeni sıra')}: {gorunen}"); _efi_yazdir(yeni)
+        if ag_yeni!=ag_eski:
+            print("  Ağdan açılış (PXE) "+("açılacak; BIOS ağ girdisini bir sonraki açılışta kendisi ekler." if ag
+                                           else "kapatılacak; BIOS ağ girdisini bir sonraki açılışta siler."))
+        if secim=="once-ag": print(f"  {WARN} {Y('Ağda PXE sunucusu yoksa her açılış yaklaşık 1 dakika uzar.')}")
         if not _setup_onay(True): return 0
     eski=_efi_oku("BootOrder")
-    yedek,hata=_bios_yedekle((json.dumps({"BootOrder":eski.hex(),"girdiler":_efi_json(liste)},ensure_ascii=False)+"\n").encode(),"acilis","json")
+    yedek,hata=_bios_yedekle((json.dumps({"BootOrder":eski.hex(),"NetworkStackVar":ag_eski and ag_eski.hex(),"girdiler":_efi_json(liste)},ensure_ascii=False)+"\n").encode(),"acilis","json")
     if hata: return _wol_hata(hata)
     try:
         if yeni_isaret:
             ad=(EFI_ISARET_AD+"\0").encode("utf-16-le")
             _efi_yaz("Boot%04X" % yeni_isaret["no"], struct.pack("<IH",1,len(EFI_ISARET_YOLU))+ad+EFI_ISARET_YOLU)
         _efi_yaz("BootOrder", struct.pack("<%dH" % len(yeni), *(g["no"] for g in yeni)))
+        if ag_yeni!=ag_eski:
+            _efivar_yaz(ag_yol, ag_yeni)
+            if _efi_ag()[1]!=ag_yeni: raise OSError("ağdan açılış ayarı geri okunamadı")
         for g in isaret:                      # artık listede olmayan işaret girdisi kalmasın
             if g not in yeni: os.remove(_efi_yol("Boot%04X" % g["no"]))
-    except OSError as e:
+    except (OSError, subprocess.SubprocessError) as e:
         try:
+            if ag_yol and _efi_ag()[1]!=ag_eski: _efivar_yaz(ag_yol, ag_eski)
             if _efi_oku("BootOrder")!=eski: _efi_yaz("BootOrder", eski)
             if yeni_isaret: os.remove(_efi_yol("Boot%04X" % yeni_isaret["no"]))
-        except OSError: pass
-        ayni=_efi_oku("BootOrder")==eski
+        except (OSError, subprocess.SubprocessError): pass
+        ayni=_efi_oku("BootOrder")==eski and _efi_ag()[1]==ag_eski
         return _wol_hata("Yazılamadı: %s %s" % (_efi_hata_metni(e).rstrip(".")+".", "Sıra değişmedi." if ayni else "BIOS ekranından sırayı denetleyin."),
                          changed=not ayni, backup=yedek)
-    if _JSON: return emit({"ok":True,"changed":True,"verified":True,"order":_efi_json(yeni),"backup":yedek})
+    if _JSON: return emit({"ok":True,"changed":True,"verified":True,"pxe":ag,"order":_efi_json(yeni),"backup":yedek})
     print(f"  {OK} {G('Açılış sırası yazıldı ve doğrulandı.')}")
     print(f"  {D('Bir sonraki açılıştan itibaren geçerlidir.')}")
+    if ag and not any(g["tur"]=="ag" for g in yeni): print(f"  {D('BIOS ağ girdisini o açılışta kendisi ekler.')}")
     return 0
 
 def _acilis_uefi_mi():
@@ -2582,7 +2623,7 @@ def etaacilis_main(argv):
         for k,(ad,_) in ACILIS_HAZIR.items(): print("  eta-112.py acilis ayarla %-19s # %s" % (k, ad))
         print("  eta-112.py acilis ayarla usb-disk,disk       # kendi sıranız; yazılmayan aygıt kapanır")
         print("  Aygıtlar: "+", ".join(k for k,_ in ACILIS_AYGIT))
-        print("  Faz 2 AMD tahtada (UEFI) yalnız once-usb ve once-disk vardır.")
+        print("  Faz 2 AMD tahtada (UEFI) yalnız once-usb, once-disk, once-ag ve disk-ag vardır.")
         print("  --yes onayı atlar, --json makine-okur çıktı verir (yazmada --yes gerekir)")
         return 0
     yes=any(x in ("--yes","-y") for x in args); args=[x for x in args if x not in ("--yes","-y")]
@@ -6149,7 +6190,7 @@ def _acilis_sor():
 def _acilis_menu():
     if _acilis_uefi_mi():
         return _menu_dongusu("Açılış sırası", [("Sırayı oku", "", lambda: etaacilis_main(["oku"]))] + [
-            (ad, "", lambda k=k: etaacilis_main(["ayarla", k])) for k,ad in EFI_HAZIR.items()] + [("Geri", "", None)])
+            (ad, "", lambda k=k: etaacilis_main(["ayarla", k])) for k,(ad,*_) in EFI_HAZIR.items()] + [("Geri", "", None)])
     return _menu_dongusu("Açılış sırası", [("Sırayı oku", "", lambda: etaacilis_main(["oku"]))] + [
         (ad, "", lambda k=k: etaacilis_main(["ayarla", k])) for k,(ad,_) in ACILIS_HAZIR.items()] + [
         ("Kendim sıralayacağım", "", _acilis_sor),

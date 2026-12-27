@@ -269,12 +269,14 @@ sudo eta-112.py acilis ayarla usb-disk,disk  # kendi sıranız
 #### Faz 2 AMD (VESTEL 14MB37C1, BIOS L0.30)
 
 BIOS ekranındaki yeri **Boot → Boot Option Priorities**. Bu BIOS'ta liste takılı aygıtlara
-göre değişir, bu yüzden menüde iki sıra vardır:
+göre değişir, bu yüzden menüde dört hazır sıra vardır:
 
 ```bash
 sudo eta-112.py acilis oku                   # şimdiki liste
 sudo eta-112.py acilis ayarla once-usb       # önce USB, sonra disk
 sudo eta-112.py acilis ayarla once-disk      # önce disk, sonra USB (BIOS'un kendi düzeni)
+sudo eta-112.py acilis ayarla once-ag        # önce ağ (PXE), sonra USB ve disk
+sudo eta-112.py acilis ayarla disk-ag        # önce disk, sonra ağ (PXE) ve USB
 ```
 
 - BIOS takılan USB belleği listeye kendisi ekler, çıkınca siler ve normalde diskin
@@ -284,6 +286,17 @@ sudo eta-112.py acilis ayarla once-disk      # önce disk, sonra USB (BIOS'un ke
   Bu tahtada denendi: "Önce USB" seçiliyken takılı bellekten açıldı, bellek çıkarılınca
   ETAP her zamanki gibi açıldı.
 - **Önce disk** işaret girdisini siler.
+- **Ağdan açılış (PXE)** bu BIOS'ta vardır ama kapalı gelir ve BIOS ekranında menüsü
+  gizlidir. `once-ag` ve `disk-ag` onu açar (yalnız IPv4), `once-usb` ve `once-disk`
+  kapatır. Ağ girdisini listeye bir sonraki açılışta BIOS'un kendisi ekler ya da siler.
+  Bu tahtada denendi: açılış dosyası ağdan indirildi ve tahta onunla açıldı.
+- Ağdan açılış için ağda UEFI (x64) destekleyen bir PXE sunucusu gerekir. Sunucu yoksa
+  `once-ag` seçiliyken her açılış yaklaşık 1 dakika uzar, sonra diske geçilir. `disk-ag`
+  açılışı uzatmaz; ağ yalnız disk açılmazsa denenir.
+- ⚠ `once-ag` seçili tahta, ağda ilk yanıt veren PXE sunucusundan açılır. Yalnız
+  güvendiğiniz bir ağda kullanın, işiniz bitince `once-disk` ile kapatın.
+- Ağdan açılış açıkken takılan USB bellek ağın arkasına düşer. Önce USB denensin
+  istiyorsanız `once-usb` seçin.
 - USB'den açılış bu modelde bütünüyle kapatılamaz. **Önce disk** seçiliyken USB ancak
   disk açılmazsa ya da BIOS'un açılış menüsünden seçilirse denenir.
 - Bellek UEFI ile açılabilir olmalıdır. Kendini sabit disk olarak tanıtan USB aygıtlar
