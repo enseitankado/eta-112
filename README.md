@@ -72,8 +72,8 @@ ve sonra geri okuyup doğrular. MAC yazımı da geri okunarak doğrulanır.
 
 BIOS parolası, MAC adresi ve Windows ürün anahtarı işlevleri yalnızca bu modellerde
 çalışır. Model tanınmazsa araç işlem yapmaz. Ağdan uyandırma ayarı şimdilik yalnızca
-Faz 1 (VESTEL 14MB24A) tahtada desteklenir. Saatle açılma BIOS'a yazmaz ve modele bakmaz;
-alarmla açılma yalnızca Faz 1 tahtada denendi.
+Faz 1 (VESTEL 14MB24A) tahtada desteklenir. Saatle açılma şimdilik
+yalnızca Faz 1 tahtada denendi; araç diğer modellerde uyarır ve onay ister.
 
 <!-- DESTEKLENEN-DONANIM:START (otomatik üretilir — tablo biçimi; elle düzenlemeyin) -->
 | Faz / Model | Anakart | İşlemci | BIOS | Adet | Oran |

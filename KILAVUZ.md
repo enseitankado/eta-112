@@ -342,8 +342,8 @@ yalnızca sıfırlanabilir.
 Kapalı tahtayı seçtiğiniz gün ve saatte kendiliğinden açar. Ağ gerekmez, BIOS'a yazılmaz.
 Tahtanın donanım saatine alarm kurulur; saat gelince tahtayı bu alarm açar.
 
-- **Durumu göster**: ayarlı saati, günleri ve sıradaki açılışın tarihini gösterir. Alarm
-  kurulu değilse uyarır.
+- **Durumu göster**: tahtanın modelini, ayarlı saati, günleri ve sıradaki açılışın
+  tarihini gösterir. Alarm kurulu değilse ya da model denenmemişse uyarır.
 - **Saat ve gün ayarla**: önce saati (`07:45`), sonra günleri sorar: hafta içi, her gün ya
   da kendi yazdığınız günler. Ayarı değiştirmek için de burası kullanılır.
 - **Kapat**: alarmı siler ve tahtaya kurulan dosyaları kaldırır.
@@ -359,6 +359,18 @@ sudo eta-112.py saat kapat                            # kapat, alarmı sil
 Günler `haftaici`, `hergun`, `haftasonu` ya da `pzt,sal,çar,per,cum,cmt,paz` biçiminde
 yazılır. `--gunler` yazılmazsa önceki günler korunur; ilk ayarda hafta içi seçilir.
 
+Araç ayarlamadan önce donanıma bakar:
+
+- **Model:** alarmla açılma şimdilik yalnızca Faz 1 (VESTEL 14MB24A, BIOS 4.6.5) tahtada
+  denendi. Diğer modellerde araç uyarır ve onay ister; komut satırında `--yes` bu soruyu
+  atlar. Onay verirseniz birkaç dakika sonrasına ayarlayıp tahtayı kapatarak bir kez
+  deneyin.
+- **Donanım saati:** açılış alarmı olup olmadığına ve alarmın seçilen günler arasındaki en
+  uzun süreye kurulup kurulamadığına bakılır. Bazı donanım saatleri alarmı en çok bir gün
+  sonrasına kurabilir; araç o zaman **Her gün** seçmenizi ister.
+
+Bilmeniz gerekenler:
+
 - Tahtanın fişi takılı kalmalıdır.
 - Tahta o saatte zaten açıksa bir şey olmaz.
 - Resmî tatiller bilinmez; uzun tatilde tahta açılmasın istiyorsanız **Kapat**'ı seçin.
@@ -370,10 +382,7 @@ yazılır. `--gunler` yazılmazsa önceki günler korunur; ilk ayarda hafta içi
   dosyasındadır.
 - Tahta BIOS ekranından ya da başka bir işletim sisteminden kapatılırsa alarm kurulu
   olmayabilir.
-- Bazı donanım saatleri alarmı en çok bir gün sonrasına kurabilir. Araç bunu ayar
-  sırasında dener ve gerekirse **Her gün** seçmenizi ister.
-- Alarmla açılma Faz 1 (VESTEL 14MB24A) tahtada denendi. Diğer modellerde ve elektrik
-  kesintisinden sonra denenmedi; ilk ayardan sonra bir kez deneyin.
+- Elektrik kesintisinden sonra alarmın tahtayı açıp açmadığı denenmedi.
 
 ---
 

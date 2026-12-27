@@ -763,6 +763,9 @@ PROFILES = {
         # (0x225 bayt). Canli dump'taki NVAR gecmisinde BIOS'tan yapilmis tek-ayar degisikligi
         # yalniz bu bayti 0->1 yapmis (2026-12-27).
         "wol_off": 0x21C, "wol_setup_boy": 0x225, "wol_ad": "Resume By PME",
+        # Kapali (S5) tahtayi donanim saati alarmi acti: elle kurulan alarmla, 2026-12-27.
+        # Yeni bir modelde gercekten acildigi gorulmeden bu anahtar EKLENMEZ.
+        "saat_denendi": True,
         # --- MAC adresi (onboard NIC: Realtek RTL8168) ---
         # OUI beyaz listesi: YALNIZ Vestel 00:09:DF (kullanici karari). etapi/all_boards.json'a
         # gore Faz1'in (motherboard_id=7, 60.176 cihaz) %95.87'si 00:09:DF; kalan Elitegroup
@@ -2392,6 +2395,25 @@ def _saat_dosyalar():
 def _saat_destek():
     return os.path.exists(os.path.join(_saat()["RTC"], "wakealarm"))
 
+def _saat_model():
+    """(ad, kart/BIOS, denendi mi). sysfs yeter: durum root'suz da okunabilsin.
+
+    Donanım saatinin alarmı kabul etmesi, kapalı tahtayı gerçekten açacağını göstermez; onu
+    anakart ve BIOS belirler. Bu yüzden denenmemiş modelde ayar ancak onayla yapılır."""
+    try: d = _dmi_sysfs()
+    except (OSError, ValueError): d = {}
+    p = match_profile(d) or {}
+    kart = " ".join(x for x in (d.get("board_mfr"), d.get("board")) if x) or "bilinmeyen kart"
+    return (p.get("model_name") or "Tanınmayan model",
+            kart + ", BIOS " + (d.get("bios_version") or "?"), bool(p.get("saat_denendi")))
+
+def _saat_model_yaz(baslik="  Model          : "):
+    ad, kart, denendi = _saat_model()
+    print(baslik + f"{G(ad) if denendi else Y(ad)}  {D('(' + kart + ')')}")
+    if not denendi:
+        print(f"  {WARN} {Y('Saatle açılma bu modelde denenmedi; tahta kapalıyken açılmayabilir.')}")
+    return denendi
+
 def _saat_yazilabilir():
     """Ayar değiştirilebilir mi? Engel varsa hata çıkış kodu, yoksa None."""
     if os.geteuid() != 0: return _wol_hata("Bunun için 'sudo' gerekli.")
@@ -2410,6 +2432,7 @@ def cmd_saat_oku(a=None):
     try: alarm = S["alarm_oku"]()
     except (OSError, ValueError): alarm = None
     beklenen = S["sonraki"](*ayar, time.time()) if ayar else None
+    ad, kart, denendi = _saat_model()
     # Alarm hesaplanan anda mı? Donanım saati saniye saniye okunduğu için pay bırakılır.
     kurulu = bool(beklenen and alarm and abs(alarm - beklenen) <= 90)
     surer = _t_run(["systemctl", "is-enabled", SAAT_BIRIM + ".timer"]).stdout.strip() == "enabled"
@@ -2419,8 +2442,10 @@ def cmd_saat_oku(a=None):
                      "time": "%02d:%02d" % ayar[:2] if ayar else None,
                      "days": [g + 1 for g in ayar[2]] if ayar else [],
                      "next": iso(beklenen), "alarm": iso(alarm), "armed": kurulu, "timer": surer,
+                     "model": ad, "board": kart, "model_tested": denendi,
                      **({"error": "Ayar dosyası bozuk: " + bozuk} if bozuk else {})}, 1 if bozuk else 0)
     print()
+    _saat_model_yaz()
     if bozuk:
         return _wol_hata("Ayar dosyası bozuk (%s). Saati yeniden ayarlayın." % bozuk)
     if not ayar:
@@ -2467,9 +2492,17 @@ def _saat_kur(sa, dk, gunler):
         if r.returncode: return "systemctl %s: %s" % (komut[0], (r.stderr or "").strip() or r.returncode)
     return None
 
-def cmd_saat_ayarla(sa, dk, gunler):
+def cmd_saat_ayarla(sa, dk, gunler, yes=False):
     kod = _saat_yazilabilir()
     if kod is not None: return kod
+    if _JSON: ad, kart, denendi = _saat_model()
+    else: print(); denendi = _saat_model_yaz("  Model: ")
+    if not denendi and not yes:
+        if _JSON: return _wol_hata("Bu modelde denenmedi; onay gerekli (--yes)", model=ad, board=kart, model_tested=False)
+        try: c = ask("  Yine de ayarlansın mı? [e/H]: ").strip().lower()
+        except EOFError: return _wol_hata("Onay alınamadı; soru sormadan ayarlamak için --yes ekleyin.")
+        if c not in ("e", "evet", "y", "yes"):
+            warn("Değişiklik yapılmadı."); return 0
     S = _saat(); simdi = time.time()
     # Bazı donanım saatleri alarmı en çok 1 gün sonrasına kurabilir. Haftanın en uzun
     # aralığını şimdi dene ki "cuma akşamı alarm kurulamadı" sonradan ortaya çıkmasın.
@@ -2510,6 +2543,7 @@ def cmd_saat_ayarla(sa, dk, gunler):
     print(f"\n  {OK} {G('Saatle açılma ayarlandı:')} {B('%02d:%02d' % (sa, dk))}, {_gun_yaz(gunler)}")
     print(f"  Sıradaki açılış: {_an_yaz(beklenen)}")
     print(D("  Tahtanın fişi takılı olmalı. BIOS'a yazılmadı, yeniden başlatmak gerekmez."))
+    if not denendi: print(Y("  Bir kez deneyin: birkaç dakika sonrasına ayarlayıp tahtayı kapatın."))
     return 0
 
 def cmd_saat_kapat():
@@ -2543,6 +2577,7 @@ def etasaat_main(argv):
         print("  eta-112.py saat kapat                            # kapat, alarmı sil")
         print("  Günler: haftaici, hergun, haftasonu ya da pzt,sal,çar,per,cum,cmt,paz")
         print("  --gunler yazılmazsa önceki günler korunur; ilk ayarda hafta içi seçilir.")
+        print("  Denenmemiş modelde ayarlamadan önce onay sorulur; --yes soruyu atlar.")
         print("  eta-112.py saat <komut> --json                   # makine-okur çıktı")
         return 0
     cmd = args.pop(0) if args else "oku"
@@ -2550,6 +2585,7 @@ def etasaat_main(argv):
     if cmd in ("kapat", "off") and not args:         return cmd_saat_kapat()
     if cmd in ("ayarla", "ac", "aç", "set"):
         gun = None; konum = []
+        yes = any(x in ("--yes", "-y") for x in args); args = [x for x in args if x not in ("--yes", "-y")]
         while args:
             x = args.pop(0)
             if x in ("--gunler", "--günler"): gun = args.pop(0) if args else ""
@@ -2564,7 +2600,7 @@ def etasaat_main(argv):
         else:
             gunler = _gun_coz(gun)
             if not gunler: return _wol_hata("Gün anlaşılamadı. Örnek: --gunler haftaici  ya da  --gunler pzt,çar,cum")
-        return cmd_saat_ayarla(s[0], s[1], gunler)
+        return cmd_saat_ayarla(s[0], s[1], gunler, yes)
     die("Bilinmeyen saat komutu: %s   (oku|ayarla SS:DD|kapat)" % " ".join([cmd] + args))
 
 
@@ -5199,7 +5235,7 @@ def _unified_usage():
     print(row("wol <komut>", G("wol")+" "+D("<komut>"), "BIOS'ta ağdan uyandırmayı oku / aç / kapat"))
     sub("oku · ac · kapat · --json")
     print(row("saat <komut>", G("saat")+" "+D("<komut>"), "tahtayı belirli saatte kendiliğinden aç"))
-    sub("oku · ayarla <SS:DD> [--gunler ...] · kapat · --json")
+    sub("oku · ayarla <SS:DD> [--gunler ...] [--yes] · kapat · --json")
     print()
     print(row("dokunmatik <komut>", G("dokunmatik")+" "+D("<komut>"), "dokunmatik sürücü sürümünü dene / sabitle"))
     sub("durum · liste · dene · kalici <SÜRÜM> · serbest · geri")
