@@ -199,6 +199,9 @@ sudo eta-112.py wol kapat    # kapat
 - Uyandırma için iki tarafın da açık olması gerekir: BIOS ayarı ve işletim sistemindeki
   ağ kartı ayarı (`ethtool -s <kart> wol g`). **Durumu oku** ikisini de gösterir, araç
   yalnız BIOS tarafını değiştirir.
+- ⚠ İkisi açık olsa da tahta kapalıyken ağ kartına elektrik gitmiyorsa uyandırma çalışmaz.
+  Kolay kontrol: tahta kapalı ve fişteyken ağ yuvasındaki ışık yanmalıdır. Denenen Faz 1
+  tahtada ışık sönüyordu ve tahta ağdan uyanmadı.
 - Yazmadan önce onay sorulur ve BIOS'un yedeği `/var/backups/eta-112-bios/` dizinine
   alınır. Yedek BIOS parolasını da içerir, bu yüzden yalnız root okuyabilir; paylaşmayın.
 - Ayarın tek baytı değişir, sonra BIOS geri okunup bütünüyle karşılaştırılır.
