@@ -704,7 +704,7 @@ def kps_main(argv):
 
 
 # ===================== BÖLÜM 2: BIOS PAROLASI (etabios, GPL-3) =====================
-import os, sys, struct, glob, subprocess, argparse, tempfile, threading, time, json
+import os, sys, errno, struct, glob, subprocess, argparse, tempfile, threading, time, json
 from shutil import which
 
 _JSON = False   # GUI/makine modu: ciktilar JSON, ilerleme/etkilesim kapali
@@ -797,6 +797,20 @@ PROFILES = {
         "store_len": 61, "setup_len": (330, 345), "flash_mode": "region",
         "active_store_end": 0x20000,
         "banks": [(0x0, 0x20000), (0x30000, 0x50000)],  # iki NVRAM bankası (reclaim ping-pong)
+        # Agdan uyandirma: IFR 'PCI Devices Power On' ("Enable or disable the PCI PME# power on
+        # feature"), VarStore Setup (0x152 bayt). WakeupCtrlSmm bu ayari acilista degil, tahta her
+        # KAPANIRKEN Setup'tan okur; degisiklik yeniden baslatmadan, ilk kapanista gecerli olur.
+        "wol_off": 0x143, "wol_setup_boy": 0x152, "wol_ad": "PCI Devices Power On", "wol_kapanista": True,
+        # Bu model UEFI ile acildiginda Setup isletim sisteminden efivarfs ile yazilir; flash'a
+        # dogrudan yazmak gerekmez.
+        "setup_efivar": True,
+        # Saat alarmi: IFR 'RTC Alarm Power On' 0=Disabled 1=Enabled 2=By OS. WakeupCtrlSmm kapanista
+        # 0'da alarmi siler, 1'de BIOS'taki saati kurar; bizim alarmimiz yalniz 2'de kalir.
+        "rtc_off": 0x145, "rtc_isletim": 2, "rtc_ad": "RTC Alarm Power On",
+        # Saatle acilma gercek tahtada kapaliyken (S5) denendi: tahta ayarlanan saatte acildi.
+        "saat_denendi": True,
+        # Acilis sirasi sabit bir tur listesi degil, standart UEFI BootOrder'dir (bkz. BOLUM 4ç).
+        "acilis_uefi": True,
         # MAC OUI beyaz listesi (hazirda): yalniz Vestel 00:09:DF. etapi/all_boards.json'a gore
         # Faz2 AMD (motherboard_id=9, 53.720 cihaz) %99.83 00:09:DF; kalan <%0.2 degisim/gurultu.
         "mac_ouis": {"00:09:DF": "Vestel Elektronik"},
@@ -2099,8 +2113,45 @@ def _wol_gecerli_banka(data, prof):
         if data[ffs+0x17]==0xF8: gecerli.append((ffs+0x18, hi))
     return gecerli[0] if len(gecerli)==1 else None
 
+def _efivar_setup_yolu(prof):
+    """UEFI ile açılmış tahtada 'Setup' değişkeninin efivarfs yolu; yoksa None."""
+    if not prof.get("setup_efivar"): return None
+    fs=glob.glob(prof["setup_glob"]); return fs[0] if len(fs)==1 else None
+
+def _efivar_setup(prof):
+    """Setup değişkeninin ham içeriği (4 bayt öznitelik + veri) ya da None."""
+    yol=_efivar_setup_yolu(prof)
+    if not yol: return None
+    with open(yol,"rb") as f: return f.read()
+
+def _efivar_mi(data, prof):
+    return bool(prof.get("setup_efivar")) and len(data)==4+prof["wol_setup_boy"]
+
+def _efi_hata_metni(e):
+    """UEFI değişkeni yazma hatasının açıklaması. BIOS ayarları alana hep sona ekleyerek yazar; alan
+    dolunca bir sonraki açılışta kendisi boşaltır. Dolmaya yakınken çekirdek yazmayı reddeder."""
+    if getattr(e,"errno",None)==errno.ENOSPC:
+        return ("BIOS'un ayar alanı şu an dolu. Tahtayı bir kez yeniden başlatıp yeniden deneyin; "
+                "BIOS alanı açılışta kendisi boşaltır.")
+    return str(e)
+
+def _efivar_yaz(yol, veri):
+    """efivarfs dosyasını tek seferde yazar. Çekirdek bilinmeyen değişkenleri 'değiştirilemez'
+    (chattr +i) işaretler; işaret yazarken kaldırılıp geri konur."""
+    r=subprocess.run(["lsattr","-d",yol],capture_output=True,text=True)
+    kilitli="i" in (r.stdout.split() or [""])[0]
+    if kilitli: subprocess.run(["chattr","-i",yol],check=True,capture_output=True)
+    try:
+        fd=os.open(yol, os.O_WRONLY)
+        try:
+            if os.write(fd, veri)!=len(veri): raise OSError("eksik yazıldı")
+        finally: os.close(fd)
+    finally:
+        if kilitli: subprocess.run(["chattr","+i",yol],capture_output=True)
+
 def _setup_adresi(data, prof):
     """(adres, None) ya da (None, hata): geçerli bankadaki son 'Setup' kopyasının veri başlangıcı."""
+    if _efivar_mi(data, prof): return 4, None          # efivarfs içeriği: baştaki 4 bayt öznitelik
     banka=_wol_gecerli_banka(data, prof)
     if not banka: return None, "geçerli NVRAM bankası belirlenemedi"
     boy=prof["wol_setup_boy"]; i,son=banka; kayit={}; baslar=[]
@@ -2159,8 +2210,10 @@ def _setup_hazirla(anahtar, ad, bul):
     if not prof: return None,None,None,_wol_hata("Desteklenmeyen model.")
     if prof.get(anahtar) is None:
         return None,None,None,_wol_hata(ad+" ayarının yeri bu modelde henüz doğrulanmadı.")
-    if not _JSON: print(f"  {D('Flash okunuyor...')}",flush=True)
-    data,_=flashrom_read(prof["chip"], show=False, ifd=(prof.get("flash_mode")=="ifd"))
+    data=_efivar_setup(prof)
+    if data is None:
+        if not _JSON: print(f"  {D('Flash okunuyor...')}",flush=True)
+        data,_=flashrom_read(prof["chip"], show=False, ifd=(prof.get("flash_mode")=="ifd"))
     if data is None: return None,None,None,_wol_hata("Flash okunamadı.")
     adr,hata=bul(data, prof)
     if hata: return None,None,None,_wol_hata(ad+" ayarı bulunamadı: "+hata+".")
@@ -2168,25 +2221,49 @@ def _setup_hazirla(anahtar, ad, bul):
 
 def _wol_hazirla(): return _setup_hazirla("wol_off", "WOL", _wol_bayt_adresi)
 
-def _setup_onay():
-    """Flash yazmadan önceki ortak uyarı ve onay. -> bool"""
-    print(f"  {WARN} {Y('BIOS flash yazılır. Bitene kadar elektriği kesmeyin; yarıda kalırsa tahta açılmayabilir.')}")
+def _setup_onay(uefi=False):
+    """BIOS ayarını yazmadan önceki ortak uyarı ve onay. -> bool"""
+    if uefi: print(f"  {WARN} {Y('BIOS ayarı değişecek.')} {D('Önceki ayarın yedeği alınır.')}")
+    else: print(f"  {WARN} {Y('BIOS flash yazılır. Bitene kadar elektriği kesmeyin; yarıda kalırsa tahta açılmayabilir.')}")
     try: ans=input(f"  Onaylıyorsanız {B('EVET')} yazın: ").strip()
     except EOFError: ans=""
     if ans!="EVET": print(Y("  İptal edildi.")); return False
     return True
 
+def _bios_yedekle(veri, onek, uzanti="bin"):
+    """(yedek yolu, None) ya da (None, hata metni). Flash yedeği BIOS parolasını da içerir:
+    yalnız root okuyabilir. Eski yedeğin üstüne yazılmaz; aynı saniyedeki ikinci yedek -2 olur."""
+    kok=os.path.join(WOL_YEDEK_DIZIN, time.strftime(onek+"-oncesi-%Y%m%d-%H%M%S"))
+    try:
+        os.makedirs(WOL_YEDEK_DIZIN, mode=0o700, exist_ok=True)
+        for n in range(1,100):
+            yedek=kok+("" if n==1 else "-%d" % n)+"."+uzanti
+            try: fd=os.open(yedek, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600); break
+            except FileExistsError:
+                if n==99: raise
+        with os.fdopen(fd,"wb") as f:
+            f.write(veri); f.flush(); os.fsync(f.fileno())
+    except OSError as e: return None,f"Yedek alınamadı, yazılmadı: {e}"
+    return yedek,None
+
 def _setup_yaz(prof, data, adr, yeni, onek):
     """Setup'ta adr'den başlayan baytları 'yeni' yapar: yedekle, yaz, bütün flash'ı geri oku.
     (yedek yolu, None) ya da (yedek yolu, hata çıkış kodu)."""
-    # Yedek BIOS parolasını da içerir: yalnız root okuyabilir.
-    yedek=os.path.join(WOL_YEDEK_DIZIN, time.strftime(onek+"-oncesi-%Y%m%d-%H%M%S.bin"))
-    try:
-        os.makedirs(WOL_YEDEK_DIZIN, mode=0o700, exist_ok=True)
-        with open(os.open(yedek, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600),"wb") as f:
-            f.write(data); f.flush(); os.fsync(f.fileno())
-    except OSError as e: return None,_wol_hata(f"Yedek alınamadı, yazılmadı: {e}")
+    if prof.get("setup_efivar") and not _efivar_mi(data, prof):
+        return None,_wol_hata("Bu modelde ayar yalnız UEFI ile açılmış sistemde değiştirilebilir; "
+                              "bu tahta Legacy (CSM) ile açılmış. BIOS ekranından değiştirin.")
+    yedek,hata=_bios_yedekle(data, onek)
+    if hata: return None,_wol_hata(hata)
     new=bytearray(data); new[adr:adr+len(yeni)]=yeni
+    if _efivar_mi(data, prof):
+        yol=_efivar_setup_yolu(prof)
+        try: _efivar_yaz(yol, bytes(new)); hata=""
+        except (OSError, subprocess.SubprocessError) as e: hata=_efi_hata_metni(e)
+        sonuc=_efivar_setup(prof)
+        if sonuc==bytes(new): return yedek,None
+        if sonuc==data: return yedek,_wol_hata("Yazılamadı; BIOS ayarı değişmedi. "+hata, changed=False, backup=yedek)
+        return yedek,_wol_hata("Doğrulama tutmadı. BIOS ekranına girip ayarları denetleyin. Yedek: "+yedek,
+                               changed=True, verified=False, backup=yedek)
     img=tempfile.NamedTemporaryFile(prefix="etasetup_",suffix=".bin",delete=False).name
     ifd=(prof.get("flash_mode")=="ifd")
     if not _JSON: print(f"  Yedek: {yedek}\n  {D('Yazılıyor...')}",flush=True)
@@ -2225,12 +2302,13 @@ def cmd_wol_yaz(a):
     if not a.yes:
         if _JSON: return _wol_hata("onay gerekli (--yes)")
         print(f"\n  BIOS'ta ağdan uyandırma {B('AÇILACAK' if a.deger else 'KAPATILACAK')}.")
-        if not _setup_onay(): return 0
+        if not _setup_onay(_efivar_mi(data, prof)): return 0
     yedek,kod=_setup_yaz(prof, data, adr, bytes([a.deger]), "wol")
     if kod is not None: return kod
     if _JSON: return emit({"ok":True,"changed":True,"verified":True,"wol":bool(a.deger),"backup":yedek})
     print(f"  {OK} {G('Ağdan uyandırma '+('açıldı' if a.deger else 'kapatıldı')+' ve doğrulandı.')}")
-    print(f"  {Y('Etkili olması için yeniden başlatın.')}")
+    print("  "+(D("Tahta bir sonraki kapanışından itibaren böyle davranır.") if prof.get("wol_kapanista")
+                else Y("Etkili olması için yeniden başlatın.")))
     return 0
 
 def etawol_main(argv):
@@ -2333,6 +2411,167 @@ def cmd_acilis_yaz(sira, yes=False):
     print(f"  {Y('Etkili olması için yeniden başlatın.')}")
     return 0
 
+# --- UEFI açılış listesi (14MB37C1) ---
+# Bu modelde sıra, standart UEFI BootOrder listesidir. BIOS takılan USB belleğe kendisi bir girdi
+# açar, bellek çıkınca siler; bu yüzden listeyi bir kez sıralamak kalıcı olmaz. Yeni girdinin yeri
+# BIOS kodunda (CORE_DXE 0x4c0/0x690) şöyle belirlenir: aygıtlar türe göre dizilir (önce sabit disk,
+# sonra çıkarılabilir UEFI aygıtlar, sonda EFI kabuğu) ve yeni girdi, kendinden önce gelenin hemen
+# arkasına konur. Listenin başında hiçbir aygıtı göstermeyen, silinmeyen bir işaret girdisi durursa
+# takılan her USB onun arkasına, yani diskin önüne düşer. İşaret girdisinden açılış denenir, dosya
+# bulunamaz ve BIOS sıradakine geçer. Disk bölümü gösteren (HD) bir işaret olmaz: BIOS bulamadığı
+# bölümü gösteren girdileri her açılışta siler.
+EFI_DIZIN = "/sys/firmware/efi/efivars"
+EFI_KURESEL = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+EFI_ISARET_AD = "ETA-112: once USB"
+EFI_ISARET_YOLU = bytes.fromhex("04031400") + bytes.fromhex("0d9c4dba227c4dbd9c1c03e357387600") + bytes.fromhex("7fff0400")
+_EFI_KABUK = bytes.fromhex("5cb9235026db9b42a648bd47664c8012")     # AMI "Built-in EFI Shell"
+_EFI_TUR_AD = {"disk": "Disk", "usb": "USB", "cd": "CD/DVD", "ag": "Ağ (PXE)", "kabuk": "EFI kabuğu",
+               "isaret": "Önce USB işareti", "diger": "Diğer"}
+EFI_HAZIR = {k: ACILIS_HAZIR[k][0] for k in ("once-usb", "once-disk")}
+
+def _efi_yol(ad): return os.path.join(EFI_DIZIN, ad+"-"+EFI_KURESEL)
+
+def _efi_oku(ad):
+    """Küresel UEFI değişkeninin verisi (öznitelik baytları hariç) ya da None."""
+    try:
+        with open(_efi_yol(ad),"rb") as f: return f.read()[4:]
+    except FileNotFoundError: return None
+
+def _efi_yaz(ad, veri):
+    """Kalıcı değişken yazar (NV+BS+RT) ve geri okur; tutmazsa OSError."""
+    fd=os.open(_efi_yol(ad), os.O_WRONLY|os.O_CREAT, 0o644)
+    try:
+        if os.write(fd, struct.pack("<I",7)+veri)!=4+len(veri): raise OSError("eksik yazıldı")
+    finally: os.close(fd)
+    if _efi_oku(ad)!=veri: raise OSError(ad+" geri okunamadı")
+
+def _efi_disk_usb_mi(imza):
+    """GPT bölüm kimliği bu tahtada takılı bir USB aygıtına mı ait? Bölüm yoksa None."""
+    import uuid
+    p=os.path.realpath("/dev/disk/by-partuuid/"+str(uuid.UUID(bytes_le=imza)))
+    if not os.path.exists(p): return None
+    return "/usb" in os.path.realpath("/sys/class/block/"+os.path.basename(p))
+
+def _efi_girdi(no):
+    """Boot#### -> {no, ad, etkin, tur} ya da None (yok / bozuk)."""
+    b=_efi_oku("Boot%04X" % no)
+    if b is None or len(b)<8: return None
+    oz,boy=struct.unpack("<IH",b[:6]); e=6
+    while e+2<=len(b) and b[e:e+2]!=b"\0\0": e+=2
+    yol=b[e+2:e+2+boy]; dugum=[]; i=0
+    while i+4<=len(yol) and yol[i]!=0x7f:
+        n=struct.unpack("<H",yol[i+2:i+4])[0]
+        if n<4: return None
+        dugum.append((yol[i],yol[i+1],yol[i+4:i+n])); i+=n
+    tip=[(t,a) for t,a,_ in dugum]; tur="diger"
+    if yol==EFI_ISARET_YOLU: tur="isaret"
+    elif any(t==4 and a==3 and v==_EFI_KABUK for t,a,v in dugum): tur="kabuk"
+    elif tip and tip[0][0]==5:                                         # BBS (Legacy) girdisi
+        tur={1:"diger",2:"disk",3:"cd",5:"usb",6:"ag",0x80:"ag"}.get(dugum[0][2][0],"diger")
+    elif any(x in tip for x in ((3,5),(3,15),(3,16))): tur="usb"
+    elif (3,11) in tip: tur="ag"
+    elif (4,2) in tip: tur="cd"
+    elif tip and tip[0]==(4,1): tur="usb" if _efi_disk_usb_mi(dugum[0][2][20:36]) else "disk"
+    elif any(x in tip for x in ((3,1),(3,2),(3,18),(3,23))): tur="disk"
+    return {"no":no,"ad":b[6:e].decode("utf-16-le","replace").strip(),"etkin":bool(oz&1),"tur":tur}
+
+def _efi_liste():
+    """BootOrder sırasıyla girdiler ya da (None, hata)."""
+    b=_efi_oku("BootOrder")
+    if not b or len(b)%2: return None,"açılış listesi okunamadı"
+    out=[]
+    for no in struct.unpack("<%dH" % (len(b)//2), b):
+        out.append(_efi_girdi(no) or {"no":no,"ad":"?","etkin":False,"tur":"diger"})
+    return out,None
+
+def _efi_yazdir(liste):
+    i=0
+    for g in liste:
+        if g["tur"]=="isaret": print(f"    {D('*  Takılan USB bellek buraya eklenir')}"); continue
+        i+=1; print(f"    {i}. {_EFI_TUR_AD[g['tur']]:10} {D(g['ad'])}"+("" if g["etkin"] else Y("  (kapalı)")))
+
+def _efi_once_usb_mi(liste):
+    """Takılan USB diskten önce mi denenir? İşaret girdisi diskin arkasında kalmışsa (örneğin GRUB
+    güncellenince 'pardus' yeniden başa alınır) hayır."""
+    turler=[g["tur"] for g in liste]
+    return "isaret" in turler and "disk" not in turler[:turler.index("isaret")]
+
+def _efi_json(liste): return [{"id":"%04X" % g["no"],"name":g["ad"],"type":g["tur"],"active":g["etkin"]} for g in liste]
+
+def _efi_hazirla():
+    """(liste, çıkış kodu)."""
+    if not os.path.isdir(EFI_DIZIN):
+        return None,_wol_hata("Bu modelde açılış sırası yalnız UEFI ile açılmış sistemde değiştirilebilir; "
+                              "bu tahta Legacy (CSM) ile açılmış. BIOS ekranından değiştirin.")
+    liste,hata=_efi_liste()
+    return liste,(_wol_hata("Açılış listesi okunamadı: "+hata+".") if hata else None)
+
+def cmd_efi_oku():
+    liste,kod=_efi_hazirla()
+    if kod is not None: return kod
+    if _JSON: return emit({"ok":True,"uefi":True,"usb_first":_efi_once_usb_mi(liste),"order":_efi_json(liste)})
+    print("\n  BIOS'taki açılış sırası:"); _efi_yazdir(liste)
+    if any(g["tur"]=="isaret" for g in liste) and not _efi_once_usb_mi(liste):
+        print(f"  {WARN} {Y('Disk yeniden başa alınmış (örneğin sistem güncellemesiyle). USB önce denensin istiyorsanız sırayı yeniden ayarlayın.')}")
+    return 0
+
+def cmd_efi_ayarla(secim, yes=False):
+    if secim not in EFI_HAZIR:
+        if secim=="yalniz-disk":
+            return _wol_hata("Bu modelde USB'den açılış kapatılamaz: BIOS takılan belleği listeye kendisi ekler. "
+                             "'once-disk' seçilirse USB ancak disk açılmazsa denenir.")
+        return _wol_hata("Bu modelde seçenekler: "+", ".join(EFI_HAZIR))
+    liste,kod=_efi_hazirla()
+    if kod is not None: return kod
+    if not any(g["tur"]=="disk" and g["etkin"] for g in liste):
+        return _wol_hata("Listede tahtanın kendi diski bulunamadı; sıra değiştirilmedi.")
+    isaret=[g for g in liste if g["tur"]=="isaret"]; kalan=[g for g in liste if g["tur"]!="isaret"]
+    once=("usb","disk") if secim=="once-usb" else ("disk","usb")
+    puan=lambda g: once.index(g["tur"]) if g["tur"] in once else 9 if g["tur"]=="kabuk" else 5
+    yeni=sorted(kalan,key=puan)
+    yeni_isaret=None
+    if secim=="once-usb":
+        if isaret: yeni=isaret[:1]+yeni
+        else:
+            no=next(n for n in range(0x10,0x1000) if _efi_oku("Boot%04X" % n) is None)
+            yeni_isaret={"no":no,"ad":EFI_ISARET_AD,"etkin":True,"tur":"isaret"}; yeni=[yeni_isaret]+yeni
+    if [g["no"] for g in yeni]==[g["no"] for g in liste]:
+        if _JSON: return emit({"ok":True,"changed":False,"order":_efi_json(liste)})
+        print(Y("  Açılış sırası zaten böyle.")); return 0
+    if not yes:
+        if _JSON: return _wol_hata("onay gerekli (--yes)")
+        print("\n  Şimdiki sıra:"); _efi_yazdir(liste)
+        print(f"\n  {B('Yeni sıra')}:"); _efi_yazdir(yeni)
+        if not _setup_onay(True): return 0
+    eski=_efi_oku("BootOrder")
+    yedek,hata=_bios_yedekle((json.dumps({"BootOrder":eski.hex(),"girdiler":_efi_json(liste)},ensure_ascii=False)+"\n").encode(),"acilis","json")
+    if hata: return _wol_hata(hata)
+    try:
+        if yeni_isaret:
+            ad=(EFI_ISARET_AD+"\0").encode("utf-16-le")
+            _efi_yaz("Boot%04X" % yeni_isaret["no"], struct.pack("<IH",1,len(EFI_ISARET_YOLU))+ad+EFI_ISARET_YOLU)
+        _efi_yaz("BootOrder", struct.pack("<%dH" % len(yeni), *(g["no"] for g in yeni)))
+        for g in isaret:                      # artık listede olmayan işaret girdisi kalmasın
+            if g not in yeni: os.remove(_efi_yol("Boot%04X" % g["no"]))
+    except OSError as e:
+        try:
+            if _efi_oku("BootOrder")!=eski: _efi_yaz("BootOrder", eski)
+            if yeni_isaret: os.remove(_efi_yol("Boot%04X" % yeni_isaret["no"]))
+        except OSError: pass
+        ayni=_efi_oku("BootOrder")==eski
+        return _wol_hata("Yazılamadı: %s %s" % (_efi_hata_metni(e).rstrip(".")+".", "Sıra değişmedi." if ayni else "BIOS ekranından sırayı denetleyin."),
+                         changed=not ayni, backup=yedek)
+    if _JSON: return emit({"ok":True,"changed":True,"verified":True,"order":_efi_json(yeni),"backup":yedek})
+    print(f"  {OK} {G('Açılış sırası yazıldı ve doğrulandı.')}")
+    print(f"  {D('Bir sonraki açılıştan itibaren geçerlidir.')}")
+    return 0
+
+def _acilis_uefi_mi():
+    """Bu tahtanın açılış sırası UEFI listesi mi? (root gerekmez)"""
+    try: p=match_profile(_dmi_sysfs())
+    except (OSError, ValueError): p=None
+    return bool(p and p.get("acilis_uefi"))
+
 def etaacilis_main(argv):
     global _JSON
     args=list(argv)
@@ -2343,11 +2582,15 @@ def etaacilis_main(argv):
         for k,(ad,_) in ACILIS_HAZIR.items(): print("  eta-112.py acilis ayarla %-19s # %s" % (k, ad))
         print("  eta-112.py acilis ayarla usb-disk,disk       # kendi sıranız; yazılmayan aygıt kapanır")
         print("  Aygıtlar: "+", ".join(k for k,_ in ACILIS_AYGIT))
+        print("  Faz 2 AMD tahtada (UEFI) yalnız once-usb ve once-disk vardır.")
         print("  --yes onayı atlar, --json makine-okur çıktı verir (yazmada --yes gerekir)")
         return 0
     yes=any(x in ("--yes","-y") for x in args); args=[x for x in args if x not in ("--yes","-y")]
     cmd=args.pop(0) if args else "oku"
-    if cmd in ("oku","read","durum") and not args: return cmd_acilis_oku()
+    uefi=_acilis_uefi_mi()
+    if uefi and os.geteuid()!=0: return _wol_hata("Bunun için 'sudo' gerekli.")
+    if cmd in ("oku","read","durum") and not args: return cmd_efi_oku() if uefi else cmd_acilis_oku()
+    if uefi and cmd in ("ayarla","set") and args: return cmd_efi_ayarla(",".join(args).lower(), yes)
     if cmd in ("ayarla","set") and args:
         sira,hata=_acilis_sira_coz(",".join(args))
         return _wol_hata(hata) if hata else cmd_acilis_yaz(sira, yes)
@@ -2355,7 +2598,8 @@ def etaacilis_main(argv):
 
 
 # ===================== BÖLÜM 4c: SAATLE AÇILMA / RTC ALARMI (etasaat) =====================
-# BIOS'a yazılmaz. Donanım saatinin (RTC) alarmı kurulur; kapalı tahtayı o açar. Alarm tek
+# Donanım saatinin (RTC) alarmı kurulur; kapalı tahtayı o açar. BIOS'a yalnız, alarmı kapanışta
+# silen bir BIOS ayarı varsa (Faz 2 AMD, bkz. _saat_bios) o ayarı düzeltmek için yazılır. Alarm tek
 # seferliktir ve yeniden başlatmada çekirdek onu siler. Bu yüzden ayar tahtaya küçük bir
 # betik + systemd zamanlayıcısı olarak yazılır; açılışta, alarm saatinin hemen ardından ve
 # 10 dakikada bir sıradaki alarmı kurar. Kapanışta kurmaya güvenilmez: ETAP'ın otomatik
@@ -2540,6 +2784,23 @@ def _saat_model_yaz(baslik="  Model          : "):
         print(f"  {WARN} {Y('Saatle açılma bu modelde denenmedi; tahta kapalıyken açılmayabilir.')}")
     return denendi
 
+def _saat_bios(duzelt=False):
+    """BIOS'un saat alarmı ayarı bizim alarmımıza izin veriyor mu? -> (durum, prof, data, adr)
+    durum: True | False | None (bu modelde böyle bir ayar yok ya da şu an okunamıyor).
+    duzelt=False iken yavaş flash okuması yapılmaz."""
+    try: p = match_profile(_dmi_sysfs())
+    except (OSError, ValueError): p = None
+    if not p or p.get("rtc_off") is None: return None, None, None, None
+    try: data = _efivar_setup(p)
+    except OSError: data = None
+    if data is None and duzelt and os.geteuid() == 0:
+        data, _ = flashrom_read(p["chip"], show=False, ifd=(p.get("flash_mode") == "ifd"))
+    if data is None: return None, None, None, None
+    bas, hata = _setup_adresi(data, p)
+    if hata: return None, None, None, None
+    adr = bas + p["rtc_off"]
+    return data[adr] == p["rtc_isletim"], p, data, adr
+
 def _saat_yazilabilir():
     """Ayar değiştirilebilir mi? Engel varsa hata çıkış kodu, yoksa None."""
     if os.geteuid() != 0: return _wol_hata("Bunun için 'sudo' gerekli.")
@@ -2558,7 +2819,7 @@ def cmd_saat_oku(a=None):
     try: alarm = S["alarm_oku"]()
     except (OSError, ValueError): alarm = None
     beklenen = S["sonraki"](*ayar, time.time()) if ayar else None
-    ad, kart, denendi = _saat_model()
+    ad, kart, denendi = _saat_model(); bios = _saat_bios()[0]
     # Alarm hesaplanan anda mı? Donanım saati saniye saniye okunduğu için pay bırakılır.
     kurulu = bool(beklenen and alarm and abs(alarm - beklenen) <= 90)
     surer = _t_run(["systemctl", "is-enabled", SAAT_BIRIM + ".timer"]).stdout.strip() == "enabled"
@@ -2568,7 +2829,7 @@ def cmd_saat_oku(a=None):
                      "time": "%02d:%02d" % ayar[:2] if ayar else None,
                      "days": [g + 1 for g in ayar[2]] if ayar else [],
                      "next": iso(beklenen), "alarm": iso(alarm), "armed": kurulu, "timer": surer,
-                     "model": ad, "board": kart, "model_tested": denendi,
+                     "model": ad, "board": kart, "model_tested": denendi, "bios_allows": bios,
                      **({"error": "Ayar dosyası bozuk: " + bozuk} if bozuk else {})}, 1 if bozuk else 0)
     print()
     _saat_model_yaz()
@@ -2584,6 +2845,9 @@ def cmd_saat_oku(a=None):
     print(f"  Sıradaki açılış: {_an_yaz(beklenen)}")
     if not kurulu or not surer:
         print(f"  {WARN} {Y('Alarm şu an kurulu değil ya da yenilenmiyor. Saati yeniden ayarlayın.')}")
+        return 1
+    if bios is False:
+        print(f"  {WARN} {Y('BIOS bu alarmı kapanışta siliyor. Saati yeniden ayarlayın; araç BIOS ayarını düzeltir.')}")
         return 1
     print(D("  Tahta o saatte zaten açıksa bir şey olmaz."))
     return 0
@@ -2629,6 +2893,16 @@ def cmd_saat_ayarla(sa, dk, gunler, yes=False):
         except EOFError: return _wol_hata("Onay alınamadı; soru sormadan ayarlamak için --yes ekleyin.")
         if c not in ("e", "evet", "y", "yes"):
             warn("Değişiklik yapılmadı."); return 0
+    izin, prof, bdata, badr = _saat_bios(duzelt=True)
+    if izin is False:
+        soru = "BIOS'taki '%s' ayarı alarmı kapanışta siliyor; 'By OS' yapılmalı." % prof["rtc_ad"]
+        if _JSON and not yes: return _wol_hata(soru + " Onay gerekli (--yes)", bios_allows=False)
+        if not yes:
+            print(f"\n  {soru}")
+            if not _setup_onay(_efivar_mi(bdata, prof)): return 0
+        _, kod = _setup_yaz(prof, bdata, badr, bytes([prof["rtc_isletim"]]), "saat")
+        if kod is not None: return kod
+        if not _JSON: print(f"  {OK} BIOS ayarı düzeltildi.")
     S = _saat(); simdi = time.time()
     # Bazı donanım saatleri alarmı en çok 1 gün sonrasına kurabilir. Haftanın en uzun
     # aralığını şimdi dene ki "cuma akşamı alarm kurulamadı" sonradan ortaya çıkmasın.
@@ -2668,7 +2942,7 @@ def cmd_saat_ayarla(sa, dk, gunler, yes=False):
     if _JSON: return cmd_saat_oku()
     print(f"\n  {OK} {G('Saatle açılma ayarlandı:')} {B('%02d:%02d' % (sa, dk))}, {_gun_yaz(gunler)}")
     print(f"  Sıradaki açılış: {_an_yaz(beklenen)}")
-    print(D("  Tahtanın fişi takılı olmalı. BIOS'a yazılmadı, yeniden başlatmak gerekmez."))
+    print(D("  Tahtanın fişi takılı olmalı. Yeniden başlatmak gerekmez."))
     if not denendi: print(Y("  Bir kez deneyin: birkaç dakika sonrasına ayarlayıp tahtayı kapatın."))
     return 0
 
@@ -5873,6 +6147,9 @@ def _acilis_sor():
 
 
 def _acilis_menu():
+    if _acilis_uefi_mi():
+        return _menu_dongusu("Açılış sırası", [("Sırayı oku", "", lambda: etaacilis_main(["oku"]))] + [
+            (ad, "", lambda k=k: etaacilis_main(["ayarla", k])) for k,ad in EFI_HAZIR.items()] + [("Geri", "", None)])
     return _menu_dongusu("Açılış sırası", [("Sırayı oku", "", lambda: etaacilis_main(["oku"]))] + [
         (ad, "", lambda k=k: etaacilis_main(["ayarla", k])) for k,(ad,_) in ACILIS_HAZIR.items()] + [
         ("Kendim sıralayacağım", "", _acilis_sor),

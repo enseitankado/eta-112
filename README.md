@@ -5,11 +5,11 @@
 ![Python](https://img.shields.io/badge/python-3-blue)
 
 Pardus ETAP akıllı tahtalarda kullanıcı hesaplarının parolasını sıfırlar; BIOS
-parolasını, MAC adresini ve Windows ürün anahtarını okur ve değiştirir; Faz 1 tahtada
-BIOS'un ağdan uyandırma (WOL) ayarını ve açılış sırasını değiştirir. Kapalı tahtayı
-seçtiğiniz gün ve saatte kendiliğinden açar. Dokunmatik kalibrasyon sorununu düzelten
-sürücü sürümünü bulmaya da yardım eder. Kurulum gerektirmez, canlı (USB) ortamdan da
-çalışan sistemden de tek komutla açılır.
+parolasını, MAC adresini ve Windows ürün anahtarını okur ve değiştirir; Faz 1 ve Faz 2
+AMD tahtada BIOS'un ağdan uyandırma (WOL) ayarını ve açılış sırasını değiştirir. Kapalı
+tahtayı seçtiğiniz gün ve saatte kendiliğinden açar. Dokunmatik kalibrasyon sorununu
+düzelten sürücü sürümünü bulmaya da yardım eder. Kurulum gerektirmez, canlı (USB)
+ortamdan da çalışan sistemden de tek komutla açılır.
 
 Bu depo yalnızca Linux içindir. BIOS/EEPROM işlevlerini Windows üzerinde
 kullanacaksanız [eta-112-win](https://github.com/enseitankado/eta-112-win) deposuna
@@ -63,8 +63,8 @@ flowchart LR
     B -->|"flashrom"| F
     W -->|"flashrom, ACPI MSDM tablosu"| F
     A -->|"rtnicpg"| E
-    U -->|"flashrom, Setup kaydı"| F
-    O -->|"flashrom, Setup kaydı"| F
+    U -->|"flashrom ya da UEFI, Setup kaydı"| F
+    O -->|"flashrom ya da UEFI açılış listesi"| F
 ```
 
 BIOS'a yazan işlemler önce flash'ı okur, yalnızca gereken baytları değiştirir, yazar
@@ -74,8 +74,8 @@ ve sonra geri okuyup doğrular. MAC yazımı da geri okunarak doğrulanır.
 
 BIOS parolası, MAC adresi ve Windows ürün anahtarı işlevleri yalnızca bu modellerde
 çalışır. Model tanınmazsa araç işlem yapmaz. Ağdan uyandırma ve açılış sırası şimdilik
-yalnızca Faz 1 (VESTEL 14MB24A) tahtada desteklenir. Saatle açılma şimdilik yalnızca Faz
-1 tahtada denendi; araç diğer modellerde uyarır ve onay ister.
+Faz 1 (VESTEL 14MB24A) ve Faz 2 AMD (VESTEL 14MB37C1) tahtada desteklenir. Saatle açılma
+da şimdilik bu iki modelde denendi; araç diğer modellerde uyarır ve onay ister.
 
 <!-- DESTEKLENEN-DONANIM:START (otomatik üretilir — tablo biçimi; elle düzenlemeyin) -->
 | Faz / Model | Anakart | İşlemci | BIOS | Adet | Oran |
@@ -97,7 +97,8 @@ yalnızca Faz 1 (VESTEL 14MB24A) tahtada desteklenir. Saatle açılma şimdilik 
 - Ağdan uyandırma ayarı flash'a yazılır; yazma sürerken elektrik kesilmemeli ve
   değişiklik yeniden başlatınca etkili olur
   ([ayrıntı](KILAVUZ.md#bios-eeprom--ağdan-uyandırma-wol)). Açılış sırası da aynı yoldan
-  yazılır ([ayrıntı](KILAVUZ.md#bios-eeprom--açılış-sırası)).
+  yazılır ([ayrıntı](KILAVUZ.md#bios-eeprom--açılış-sırası)). Faz 2 AMD tahtada bu iki
+  ayar flash'a dokunmadan, UEFI üzerinden yazılır; sistemin UEFI ile açılmış olması gerekir.
 - Saatle açılma için tahtanın fişi takılı kalmalıdır; ayar tahtanın kendi sisteminde
   yapılır, canlı (USB) ortamda yapılamaz ([ayrıntı](KILAVUZ.md#saatle-açılma)).
 - Dokunmatik sürücü bölümü deneyseldir; dokunmatiği çalışmaz hale getirebilir ya da

@@ -13,9 +13,9 @@ sistemden de kullanılabilir.
 - **BIOS parolası** — yönetici/kullanıcı parolasını okur, ayarlar, temizler.
 - **MAC adresi** — onboard MAC'i okur, doğrular ve Realtek eFuse'una kalıcı yazar.
 - **Windows ürün anahtarı** — BIOS'taki OEM anahtarı (ACPI MSDM) okur ve değiştirir.
-- **Ağdan uyandırma (WOL)** — BIOS'taki ayarı okur, açar, kapatır (yalnız Faz 1).
+- **Ağdan uyandırma (WOL)** — BIOS'taki ayarı okur, açar, kapatır (Faz 1 ve Faz 2 AMD).
 - **Açılış sırası** — BIOS'un tahtayı önce nereden (disk, USB...) açacağını okur ve
-  değiştirir (yalnız Faz 1).
+  değiştirir (Faz 1 ve Faz 2 AMD).
 - **Dokunmatik sürücü** — `eta-touchdrv` sürümlerini sırayla deneyip kalibrasyon
   sorununu düzelteni bulur; panelin EEPROM kalibrasyonunu okur ve karşılaştırır.
 - **Saatle açılma** — kapalı tahtayı seçilen gün ve saatte kendiliğinden açar.
@@ -191,9 +191,13 @@ ve geri-okunarak doğrulanır; **etkili olması için yeniden başlatma gerekir*
 ```
 
 Kapalı tahtanın ağdan gelen uyandırma paketiyle açılmasını sağlayan BIOS ayarıdır.
-BIOS ekranındaki yeri **Power Management Setup → Resume By PME**. Şimdilik yalnızca
-**Faz 1 (VESTEL 14MB24A, BIOS 4.6.5)** tahtada çalışır; diğer modellerde ayarın yeri
-doğrulanmadığı için araç işlem yapmaz.
+Şimdilik iki modelde çalışır; diğerlerinde ayarın yeri doğrulanmadığı için araç işlem
+yapmaz:
+
+| Model | BIOS ekranındaki yeri | Denemenin sonucu |
+|---|---|---|
+| Faz 1 (VESTEL 14MB24A, BIOS 4.6.5) | Power Management Setup → Resume By PME | ayar yazılıyor, tahta ağdan uyanmadı |
+| Faz 2 AMD (VESTEL 14MB37C1, BIOS L0.30) | Advanced → ACPI Configuration → PCI Devices Power On | açıkken uyandı, kapalıyken uyanmadı |
 
 ```bash
 sudo eta-112.py wol oku      # BIOS ve işletim sistemi tarafındaki durum
@@ -208,11 +212,14 @@ sudo eta-112.py wol kapat    # kapat
   Kolay kontrol: tahta kapalı ve fişteyken ağ yuvasındaki ışık yanmalıdır. Denenen Faz 1
   tahtada ışık sönüyordu ve tahta ağdan uyanmadı. Böyle bir tahtada
   [saatle açılmayı](#saatle-açılma) kullanabilirsiniz.
-- Yazmadan önce onay sorulur ve BIOS'un yedeği `/var/backups/eta-112-bios/` dizinine
-  alınır. Yedek BIOS parolasını da içerir, bu yüzden yalnız root okuyabilir; paylaşmayın.
-- Ayarın tek baytı değişir, sonra BIOS geri okunup bütünüyle karşılaştırılır.
-- ⚠ Yazma sürerken elektriği kesmeyin; yarıda kalırsa tahta açılmayabilir.
-- Değişiklik **yeniden başlatınca** etkili olur.
+- Yazmadan önce onay sorulur ve yedek `/var/backups/eta-112-bios/` dizinine alınır. Tek
+  bayt değişir, sonra ayar geri okunup karşılaştırılır.
+- **Faz 1:** BIOS flash'ına yazılır. ⚠ Yazma sürerken elektriği kesmeyin; yarıda kalırsa
+  tahta açılmayabilir. Yedek BIOS parolasını da içerir, bu yüzden yalnız root okuyabilir;
+  paylaşmayın. Değişiklik **yeniden başlatınca** etkili olur.
+- **Faz 2 AMD:** ayar UEFI üzerinden yazılır, flash'a doğrudan dokunulmaz. Değişiklik
+  tahtanın **bir sonraki kapanışından** itibaren geçerlidir. Tahta Legacy (CSM) ile
+  açılmışsa araç ayarı yalnız gösterir, değiştirmez.
 
 ---
 
@@ -231,10 +238,14 @@ sudo eta-112.py wol kapat    # kapat
   ↑/↓ gez · Enter seç · 1-9 doğrudan · Esc geri
 ```
 
-BIOS'un tahtayı açarken hangi aygıtı önce deneyeceğini belirler. BIOS ekranındaki yeri
-**Boot → Set Boot Priority**. Şimdilik yalnızca **Faz 1 (VESTEL 14MB24A, BIOS 4.6.5)**
-tahtada çalışır. Bu tahtada denendi: "Önce USB" seçiliyken takılı bellekten, "Yalnız disk"
-seçiliyken aynı bellek takılı olduğu halde diskten açıldı.
+BIOS'un tahtayı açarken hangi aygıtı önce deneyeceğini belirler. Şimdilik Faz 1 ve Faz 2
+AMD tahtada çalışır; iki BIOS sırayı farklı tuttuğu için seçenekler de farklıdır.
+
+#### Faz 1 (VESTEL 14MB24A, BIOS 4.6.5)
+
+BIOS ekranındaki yeri **Boot → Set Boot Priority**. Bu tahtada denendi: "Önce USB"
+seçiliyken takılı bellekten, "Yalnız disk" seçiliyken aynı bellek takılı olduğu halde
+diskten açıldı.
 
 ```bash
 sudo eta-112.py acilis oku                   # şimdiki sıra
@@ -254,6 +265,36 @@ sudo eta-112.py acilis ayarla usb-disk,disk  # kendi sıranız
   dizinine alınır, yalnız sıra listesi değişir ve BIOS geri okunup karşılaştırılır.
 - ⚠ Yazma sürerken elektriği kesmeyin; yarıda kalırsa tahta açılmayabilir.
 - Değişiklik **yeniden başlatınca** etkili olur.
+
+#### Faz 2 AMD (VESTEL 14MB37C1, BIOS L0.30)
+
+BIOS ekranındaki yeri **Boot → Boot Option Priorities**. Bu BIOS'ta liste takılı aygıtlara
+göre değişir, bu yüzden menüde iki sıra vardır:
+
+```bash
+sudo eta-112.py acilis oku                   # şimdiki liste
+sudo eta-112.py acilis ayarla once-usb       # önce USB, sonra disk
+sudo eta-112.py acilis ayarla once-disk      # önce disk, sonra USB (BIOS'un kendi düzeni)
+```
+
+- BIOS takılan USB belleği listeye kendisi ekler, çıkınca siler ve normalde diskin
+  arkasına koyar. **Önce USB** seçilince listenin başına `ETA-112: once USB` adlı bir
+  işaret girdisi konur; BIOS sonradan takılan belleği bunun arkasına, yani diskin önüne
+  ekler. İşaret girdisi hiçbir aygıtı göstermez, BIOS onu geçip sıradakini dener.
+  Denenen tahtada bellek takılı değilken ETAP her zamanki gibi açıldı ve işaret silinmedi;
+  takılı bellekten açılış henüz denenmedi.
+- **Önce disk** işaret girdisini siler.
+- USB'den açılış bu modelde bütünüyle kapatılamaz. **Önce disk** seçiliyken USB ancak
+  disk açılmazsa ya da BIOS'un açılış menüsünden seçilirse denenir.
+- Bellek UEFI ile açılabilir olmalıdır. Kendini sabit disk olarak tanıtan USB aygıtlar
+  (harici diskler ve bazı bellekler) tahtanın diskinin arkasına düşer; onları BIOS'un
+  açılış menüsünden seçin.
+- Sistem güncellemesi `pardus` girdisini yeniden başa alabilir. **Sırayı oku** bunu
+  gösterir; sırayı bir kez daha ayarlamak yeter.
+- "BIOS'un ayar alanı şu an dolu" uyarısı çıkarsa tahtayı bir kez yeniden başlatıp yeniden
+  deneyin. BIOS bu alanı dolunca açılışta kendisi boşaltır.
+- Flash'a doğrudan yazılmaz; liste UEFI üzerinden değişir ve geri okunur. Eski liste
+  `/var/backups/eta-112-bios/` dizinine kaydedilir. Sistem UEFI ile açılmış olmalıdır.
 
 ---
 
@@ -383,7 +424,7 @@ yalnızca sıfırlanabilir.
   ↑/↓ gez · Enter seç · 1-9 doğrudan · Esc geri
 ```
 
-Kapalı tahtayı seçtiğiniz gün ve saatte kendiliğinden açar. Ağ gerekmez, BIOS'a yazılmaz.
+Kapalı tahtayı seçtiğiniz gün ve saatte kendiliğinden açar. Ağ gerekmez.
 Tahtanın donanım saatine alarm kurulur; saat gelince tahtayı bu alarm açar.
 
 - **Durumu göster**: tahtanın modelini, ayarlı saati, günleri ve sıradaki açılışın
@@ -405,10 +446,13 @@ yazılır. `--gunler` yazılmazsa önceki günler korunur; ilk ayarda hafta içi
 
 Araç ayarlamadan önce donanıma bakar:
 
-- **Model:** alarmla açılma şimdilik yalnızca Faz 1 (VESTEL 14MB24A, BIOS 4.6.5) tahtada
-  denendi. Diğer modellerde araç uyarır ve onay ister; komut satırında `--yes` bu soruyu
-  atlar. Onay verirseniz birkaç dakika sonrasına ayarlayıp tahtayı kapatarak bir kez
-  deneyin.
+- **Model:** alarmla açılma şimdilik Faz 1 (VESTEL 14MB24A, BIOS 4.6.5) ve Faz 2 AMD
+  (VESTEL 14MB37C1, BIOS L0.30) tahtada denendi. Diğer modellerde araç uyarır ve onay
+  ister; komut satırında `--yes` bu soruyu atlar. Onay verirseniz birkaç dakika
+  sonrasına ayarlayıp tahtayı kapatarak bir kez deneyin.
+- **BIOS ayarı (Faz 2 AMD):** BIOS'taki **Advanced → ACPI Configuration → RTC Alarm Power
+  On** ayarı **By OS** olmalıdır; değilse BIOS alarmı tahta kapanırken siler. Araç başka
+  bir değer bulursa söyler ve onayınızla düzeltir.
 - **Donanım saati:** açılış alarmı olup olmadığına ve alarmın seçilen günler arasındaki en
   uzun süreye kurulup kurulamadığına bakılır. Bazı donanım saatleri alarmı en çok bir gün
   sonrasına kurabilir; araç o zaman **Her gün** seçmenizi ister.
