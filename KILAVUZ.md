@@ -233,7 +233,8 @@ sudo eta-112.py wol kapat    # kapat
 
 BIOS'un tahtayı açarken hangi aygıtı önce deneyeceğini belirler. BIOS ekranındaki yeri
 **Boot → Set Boot Priority**. Şimdilik yalnızca **Faz 1 (VESTEL 14MB24A, BIOS 4.6.5)**
-tahtada çalışır.
+tahtada çalışır. Bu tahtada denendi: "Önce USB" seçiliyken takılı bellekten, "Yalnız disk"
+seçiliyken aynı bellek takılı olduğu halde diskten açıldı.
 
 ```bash
 sudo eta-112.py acilis oku                   # şimdiki sıra
