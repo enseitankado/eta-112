@@ -2252,6 +2252,349 @@ def etawol_main(argv):
     die("Bilinmeyen wol komutu: %s   (oku|ac|kapat)" % cmd)
 
 
+# ===================== BÖLÜM 4c: SAATLE AÇILMA / RTC ALARMI (etasaat) =====================
+# BIOS'a yazılmaz. Donanım saatinin (RTC) alarmı kurulur; kapalı tahtayı o açar. Alarm tek
+# seferliktir ve yeniden başlatmada çekirdek onu siler. Bu yüzden ayar tahtaya küçük bir
+# betik + systemd zamanlayıcısı olarak yazılır; açılışta, alarm saatinin hemen ardından ve
+# 10 dakikada bir sıradaki alarmı kurar. Kapanışta kurmaya güvenilmez: ETAP'ın otomatik
+# kapanması (poweroff -f) systemd'nin kapanış adımlarını çalıştırmaz.
+SAAT_BETIK_YOLU = "/usr/local/sbin/eta-112-saatle-ac"
+SAAT_BIRIM      = "eta-112-saatle-ac"
+SAAT_BIRIM_DIZIN = "/etc/systemd/system"
+# Kurulan betik ile bu araç aynı hesabı kullanır: araç da buradaki işlevleri çağırır.
+SAAT_BETIK = r'''#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Özgür Koca. eta-112 kurdu; kaldırmak için: eta-112.py saat kapat
+"""Ayardaki saat ve günlere göre donanım saatine sıradaki açılış alarmını kurar."""
+import json, os, sys, time
+
+AYAR = "/etc/eta-112/saatle-ac.json"
+RTC = "/sys/class/rtc/rtc0"
+
+
+def ayar_oku():
+    """(saat, dakika, günler) ya da None. Gün: 0=Pazartesi ... 6=Pazar. Bozuksa ValueError."""
+    try:
+        with open(AYAR, encoding="utf-8") as f:
+            d = json.load(f)
+        sa, dk = (int(x) for x in d["saat"].split(":"))
+        gunler = sorted({int(x) for x in d["gunler"]})
+    except FileNotFoundError:
+        return None
+    except (KeyError, TypeError, AttributeError) as e:
+        raise ValueError(str(e))
+    if not (0 <= sa < 24 and 0 <= dk < 60 and gunler and 0 <= gunler[0] and gunler[-1] < 7):
+        raise ValueError("saat ya da gün geçersiz")
+    return sa, dk, gunler
+
+
+def sonraki(sa, dk, gunler, simdi):
+    """simdi'den sonraki ilk açılış anı (epoch)."""
+    t = time.localtime(simdi)
+    for i in range(8):
+        h = time.mktime((t.tm_year, t.tm_mon, t.tm_mday + i, sa, dk, 0, 0, 0, -1))
+        if h > simdi + 5 and time.localtime(h).tm_wday in gunler:
+            return int(h)
+    raise ValueError("gün seçilmemiş")
+
+
+def _oku(ad):
+    with open(os.path.join(RTC, ad)) as f:
+        return f.read().strip()
+
+
+def _yaz(ad, deger):
+    with open(os.path.join(RTC, ad), "w") as f:
+        f.write(deger)
+
+
+def fark():
+    """Donanım saati - sistem saati (sn). Windows'la ortak tahtada donanım saati yerel
+    saattedir; fark alarma eklenmezse tahta yanlış saatte açılır."""
+    return int(_oku("since_epoch")) - int(time.time())
+
+
+def alarm_oku():
+    """Kurulu alarmın sistem saatine göre anı (epoch) ya da None."""
+    s = _oku("wakealarm")
+    return int(s) - fark() if s else None
+
+
+def alarm_kur(h):
+    """h=None alarmı siler. Eski alarm silinmeden yenisi yazılamaz (EBUSY)."""
+    _yaz("wakealarm", "0")
+    if h is None:
+        return
+    try:
+        if _oku("device/power/wakeup") == "disabled":
+            _yaz("device/power/wakeup", "enabled")
+    except OSError:
+        pass
+    _yaz("wakealarm", str(h + fark()))
+
+
+def main():
+    try:
+        a = ayar_oku()
+        if a is None:
+            return 0
+        h = sonraki(*a, time.time())
+        alarm_kur(h)
+    except (OSError, ValueError) as e:
+        print("Açılış alarmı kurulamadı: %s" % e, file=sys.stderr)
+        return 1
+    print("Sıradaki açılış: " + time.strftime("%d.%m.%Y %H:%M", time.localtime(h)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+SAAT_SERVIS = """[Unit]
+Description=ETA-112 saatle açılma: sıradaki alarmı kur
+
+[Service]
+Type=oneshot
+ExecStart=%s
+"""
+
+SAAT_ZAMANLAYICI = """[Unit]
+Description=ETA-112 saatle açılma: alarmı güncel tut
+
+[Timer]
+OnBootSec=5s
+OnUnitActiveSec=10min
+OnCalendar=*-*-* %02d:%02d:20
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+"""
+
+_SAAT_NS = {}
+_GUN_KISA = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
+_GUN_UZUN = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
+
+def _saat():
+    """Gömülü betiğin işlevleri (tek kaynak)."""
+    if not _SAAT_NS:
+        _SAAT_NS["__name__"] = "eta112_saat"
+        exec(compile(SAAT_BETIK, "eta-112-saatle-ac", "exec"), _SAAT_NS)
+    return _SAAT_NS
+
+def _saat_coz(s):
+    """'7:45' / '07.45' -> (7, 45); geçersizse None."""
+    import re
+    m = re.fullmatch(r"(\d{1,2})[:.](\d{2})", (s or "").strip())
+    if not m or int(m[1]) > 23 or int(m[2]) > 59: return None
+    return int(m[1]), int(m[2])
+
+def _gun_coz(s):
+    """'haftaici' / 'hergun' / 'haftasonu' / 'pzt,çar,cum' / '1,3,5' -> gün listesi; geçersizse None."""
+    sade = lambda x: x.replace("İ", "i").replace("I", "i").lower().translate(str.maketrans("çşığüö", "csiguo"))
+    s = sade(s or "").strip()
+    hepsi = {"hergun": range(7), "haftaici": range(5), "haftasonu": (5, 6)}
+    if s.replace(" ", "") in hepsi: return list(hepsi[s.replace(" ", "")])
+    adlar = {}
+    for i in range(7):
+        for ad in (_GUN_KISA[i], _GUN_UZUN[i], str(i + 1)): adlar[sade(ad)] = i
+    parca = s.replace(",", " ").split()
+    if not parca or any(p not in adlar for p in parca): return None
+    return sorted({adlar[p] for p in parca})
+
+def _gun_yaz(gunler):
+    if len(gunler) == 7: return "her gün"
+    if gunler == [0, 1, 2, 3, 4]: return "hafta içi (Pzt-Cum)"
+    return ", ".join(_GUN_KISA[g] for g in gunler)
+
+def _an_yaz(h):
+    t = time.localtime(h)
+    return time.strftime("%d.%m.%Y ", t) + _GUN_UZUN[t.tm_wday] + time.strftime(" %H:%M", t)
+
+def _saat_dosyalar():
+    b = os.path.join(SAAT_BIRIM_DIZIN, SAAT_BIRIM)
+    return [_saat()["AYAR"], SAAT_BETIK_YOLU, b + ".service", b + ".timer"]
+
+def _saat_destek():
+    return os.path.exists(os.path.join(_saat()["RTC"], "wakealarm"))
+
+def _saat_yazilabilir():
+    """Ayar değiştirilebilir mi? Engel varsa hata çıkış kodu, yoksa None."""
+    if os.geteuid() != 0: return _wol_hata("Bunun için 'sudo' gerekli.")
+    if not _saat_destek(): return _wol_hata("Bu cihazın donanım saatinde açılış alarmı yok.")
+    # Canlı ortamda yazılan ayar USB ile birlikte gider; diskteki sistem alarmı yenilemez.
+    if _t_run(["findmnt", "-no", "FSTYPE", "/"]).stdout.strip() in EPHEMERAL_FS:
+        return _wol_hata("Canlı (USB) ortamda ayarlanamaz; tahtanın kendi sisteminde çalıştırın.")
+    if not os.path.isdir("/run/systemd/system"): return _wol_hata("Bu sistemde systemd çalışmıyor.")
+    return None
+
+def cmd_saat_oku(a=None):
+    S = _saat()
+    if not _saat_destek(): return _wol_hata("Bu cihazın donanım saatinde açılış alarmı yok.", supported=False)
+    try: ayar, bozuk = S["ayar_oku"](), None
+    except (OSError, ValueError) as e: ayar, bozuk = None, str(e)
+    try: alarm = S["alarm_oku"]()
+    except (OSError, ValueError): alarm = None
+    beklenen = S["sonraki"](*ayar, time.time()) if ayar else None
+    # Alarm hesaplanan anda mı? Donanım saati saniye saniye okunduğu için pay bırakılır.
+    kurulu = bool(beklenen and alarm and abs(alarm - beklenen) <= 90)
+    surer = _t_run(["systemctl", "is-enabled", SAAT_BIRIM + ".timer"]).stdout.strip() == "enabled"
+    if _JSON:
+        iso = lambda h: time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(h)) if h else None
+        return emit({"ok": not bozuk, "supported": True, "enabled": bool(ayar),
+                     "time": "%02d:%02d" % ayar[:2] if ayar else None,
+                     "days": [g + 1 for g in ayar[2]] if ayar else [],
+                     "next": iso(beklenen), "alarm": iso(alarm), "armed": kurulu, "timer": surer,
+                     **({"error": "Ayar dosyası bozuk: " + bozuk} if bozuk else {})}, 1 if bozuk else 0)
+    print()
+    if bozuk:
+        return _wol_hata("Ayar dosyası bozuk (%s). Saati yeniden ayarlayın." % bozuk)
+    if not ayar:
+        print(f"  Saatle açılma  : {Y('KAPALI')}")
+        if alarm: print(f"  {WARN} Başka bir programın kurduğu alarm var: {_an_yaz(alarm)}")
+        return 0
+    print(f"  Saatle açılma  : {G('AÇIK')}")
+    print(f"  Saat           : {B('%02d:%02d' % ayar[:2])}")
+    print(f"  Günler         : {_gun_yaz(ayar[2])}")
+    print(f"  Sıradaki açılış: {_an_yaz(beklenen)}")
+    if not kurulu or not surer:
+        print(f"  {WARN} {Y('Alarm şu an kurulu değil ya da yenilenmiyor. Saati yeniden ayarlayın.')}")
+        return 1
+    print(D("  Tahta o saatte zaten açıksa bir şey olmaz."))
+    return 0
+
+def _saat_birim_kaldir():
+    _t_run(["systemctl", "disable", "--now", SAAT_BIRIM + ".timer"])
+    for y in _saat_dosyalar():
+        try: os.remove(y)
+        except FileNotFoundError: pass
+    try: os.rmdir(os.path.dirname(_saat()["AYAR"]))
+    except OSError: pass
+    _t_run(["systemctl", "daemon-reload"])
+
+def _saat_kur(sa, dk, gunler):
+    """Dosyaları yazar, zamanlayıcıyı başlatır, alarmı kurar. Sorun olursa hata metni döner."""
+    ayar, betik, servis, zaman = _saat_dosyalar()
+    icerik = [(ayar, json.dumps({"saat": "%02d:%02d" % (sa, dk), "gunler": gunler}) + "\n", 0o644),
+              (betik, SAAT_BETIK, 0o755),
+              (servis, SAAT_SERVIS % SAAT_BETIK_YOLU, 0o644),
+              (zaman, SAAT_ZAMANLAYICI % (sa, dk), 0o644)]
+    try:
+        for yol, metin, kip in icerik:
+            os.makedirs(os.path.dirname(yol), mode=0o755, exist_ok=True)
+            # Önce yanına yaz, sonra yerine koy: elektrik kesilirse yarım dosya kalmasın.
+            with open(yol + ".yeni", "w", encoding="utf-8") as f:
+                f.write(metin); f.flush(); os.fsync(f.fileno())
+            os.chmod(yol + ".yeni", kip); os.replace(yol + ".yeni", yol)
+    except OSError as e: return f"dosya yazılamadı ({e})"
+    for komut in (["daemon-reload"], ["enable", SAAT_BIRIM + ".timer"],
+                  ["restart", SAAT_BIRIM + ".timer"], ["start", SAAT_BIRIM + ".service"]):
+        r = _t_run(["systemctl"] + komut)
+        if r.returncode: return "systemctl %s: %s" % (komut[0], (r.stderr or "").strip() or r.returncode)
+    return None
+
+def cmd_saat_ayarla(sa, dk, gunler):
+    kod = _saat_yazilabilir()
+    if kod is not None: return kod
+    S = _saat(); simdi = time.time()
+    # Bazı donanım saatleri alarmı en çok 1 gün sonrasına kurabilir. Haftanın en uzun
+    # aralığını şimdi dene ki "cuma akşamı alarm kurulamadı" sonradan ortaya çıkmasın.
+    ara = max(((gunler[(i + 1) % len(gunler)] - g - 1) % 7) + 1 for i, g in enumerate(gunler))
+    try: S["alarm_kur"](int(simdi) + ara * 86400)
+    except OSError as e:
+        try:                    # önceki ayar varsa onun alarmını geri kur
+            o = S["ayar_oku"]()
+            S["alarm_kur"](S["sonraki"](*o, time.time()) if o else None)
+        except (OSError, ValueError): pass
+        if ara > 1:
+            return _wol_hata("Donanım saati %d gün sonrasına alarm kuramıyor (%s). 'Her gün' seçin." % (ara, e.strerror))
+        return _wol_hata(f"Donanım saatine alarm yazılamadı: {e.strerror}")
+    eski = {}
+    for y in _saat_dosyalar():
+        try:
+            with open(y, encoding="utf-8") as f: eski[y] = f.read()
+        except (OSError, ValueError): pass
+    hata = _saat_kur(sa, dk, gunler)
+    beklenen = S["sonraki"](sa, dk, gunler, time.time())
+    if not hata:
+        try: alarm = S["alarm_oku"]()
+        except (OSError, ValueError): alarm = None
+        if not alarm or abs(alarm - beklenen) > 90: hata = "alarm geri okunamadı"
+    if hata:
+        # Yarım ayar bırakma: önceki geçerli ayar varsa ona dön, yoksa hepsini kaldır.
+        _saat_birim_kaldir()
+        try: S["alarm_kur"](None)
+        except OSError: pass
+        geri = False
+        if len(eski) == 4:
+            try:
+                o = json.loads(eski[S["AYAR"]]); h, d = _saat_coz(o["saat"])
+                geri = _saat_kur(h, d, o["gunler"]) is None
+            except (ValueError, KeyError, TypeError): pass
+        return _wol_hata("Ayarlanamadı: " + hata + (". Önceki ayar geri kondu." if geri else ". Saatle açılma kapalı."))
+    if _JSON: return cmd_saat_oku()
+    print(f"\n  {OK} {G('Saatle açılma ayarlandı:')} {B('%02d:%02d' % (sa, dk))}, {_gun_yaz(gunler)}")
+    print(f"  Sıradaki açılış: {_an_yaz(beklenen)}")
+    print(D("  Tahtanın fişi takılı olmalı. BIOS'a yazılmadı, yeniden başlatmak gerekmez."))
+    return 0
+
+def cmd_saat_kapat():
+    kod = _saat_yazilabilir()
+    if kod is not None: return kod
+    S = _saat()
+    try: alarm = S["alarm_oku"]()
+    except (OSError, ValueError): alarm = None
+    vardi = any(os.path.exists(y) for y in _saat_dosyalar())
+    if not vardi and not alarm:
+        if _JSON: return emit({"ok": True, "changed": False, "enabled": False})
+        print(Y("  Saatle açılma zaten kapalı.")); return 0
+    try:
+        _saat_birim_kaldir(); S["alarm_kur"](None)
+        if S["alarm_oku"]() is not None: return _wol_hata("Alarm silinemedi.")
+    except (OSError, ValueError) as e: return _wol_hata(f"Kapatılamadı: {e}")
+    if _JSON: return emit({"ok": True, "changed": True, "enabled": False})
+    print(f"  {OK} {G('Saatle açılma kapatıldı, alarm silindi.' if vardi else 'Başka bir programın kurduğu alarm silindi.')}")
+    return 0
+
+def etasaat_main(argv):
+    global _JSON
+    args = list(argv)
+    if "--json" in args: _JSON = True; args = [x for x in args if x != "--json"]
+    if "-h" in args or "--help" in args or args[:1] == ["yardim"]:
+        print(B("eta-112.py saat") + " — kapalı tahtayı belirli saatte kendiliğinden açar")
+        print("  eta-112.py saat oku                              # ayar ve sıradaki açılış")
+        print("  eta-112.py saat ayarla 07:45                     # hafta içi 07:45")
+        print("  eta-112.py saat ayarla 07:45 --gunler hergun     # her gün")
+        print("  eta-112.py saat ayarla 08:10 --gunler pzt,çar    # seçilen günler")
+        print("  eta-112.py saat kapat                            # kapat, alarmı sil")
+        print("  Günler: haftaici, hergun, haftasonu ya da pzt,sal,çar,per,cum,cmt,paz")
+        print("  --gunler yazılmazsa önceki günler korunur; ilk ayarda hafta içi seçilir.")
+        print("  eta-112.py saat <komut> --json                   # makine-okur çıktı")
+        return 0
+    cmd = args.pop(0) if args else "oku"
+    if cmd in ("oku", "durum", "read") and not args: return cmd_saat_oku()
+    if cmd in ("kapat", "off") and not args:         return cmd_saat_kapat()
+    if cmd in ("ayarla", "ac", "aç", "set"):
+        gun = None; konum = []
+        while args:
+            x = args.pop(0)
+            if x in ("--gunler", "--günler"): gun = args.pop(0) if args else ""
+            elif x.startswith(("--gunler=", "--günler=")): gun = x.split("=", 1)[1]
+            else: konum.append(x)
+        s = _saat_coz(konum[0]) if len(konum) == 1 else None
+        if not s: return _wol_hata("Saat SS:DD biçiminde yazılmalı, örneğin: saat ayarla 07:45")
+        if gun is None:
+            try: eski = _saat()["ayar_oku"]()
+            except (OSError, ValueError): eski = None
+            gunler = eski[2] if eski else [0, 1, 2, 3, 4]
+        else:
+            gunler = _gun_coz(gun)
+            if not gunler: return _wol_hata("Gün anlaşılamadı. Örnek: --gunler haftaici  ya da  --gunler pzt,çar,cum")
+        return cmd_saat_ayarla(s[0], s[1], gunler)
+    die("Bilinmeyen saat komutu: %s   (oku|ayarla SS:DD|kapat)" % " ".join([cmd] + args))
+
+
 # ===================== BÖLÜM 5: DOKUNMATİK SÜRÜCÜ (etatouch) =====================
 # Pardus ETAP akıllı tahtalarda dokunmatik (eta-touchdrv) sürüm denemesi.
 #
@@ -4869,7 +5212,7 @@ def _unified_usage():
     print()
     print(rule)
     print(B("  KULLANIM"))
-    print(row("", "", "etkileşimli menü (kullanıcı / BIOS / MAC / wkey / WOL / dokunmatik)"))
+    print(row("", "", "etkileşimli menü (kullanıcı / BIOS / MAC / wkey / WOL / dokunmatik / saat)"))
     print()
     print(Cy("  Komutlar")+"   "+D("ayrıntılı yardım: ")+G("eta-112.py <komut> -h"))
     print(row("kullanici [...]", G("kullanici")+" "+D("[...]"), "OS kullanıcı parolasını sıfırla"))
@@ -4882,6 +5225,8 @@ def _unified_usage():
     sub("read · set <ANAHTAR> · --json")
     print(row("wol <komut>", G("wol")+" "+D("<komut>"), "BIOS'ta ağdan uyandırmayı oku / aç / kapat"))
     sub("oku · ac · kapat · --json")
+    print(row("saat <komut>", G("saat")+" "+D("<komut>"), "tahtayı belirli saatte kendiliğinden aç"))
+    sub("oku · ayarla <SS:DD> [--gunler ...] · kapat · --json")
     print()
     print(row("dokunmatik <komut>", G("dokunmatik")+" "+D("<komut>"), "dokunmatik sürücü sürümünü dene / sabitle"))
     sub("durum · liste · dene · kalici <SÜRÜM> · serbest · geri")
@@ -5380,6 +5725,31 @@ def _wol_menu():
     ])
 
 
+def _saat_sor():
+    """Saati ve günleri sorar, ayarlar. Boş saat önceki saati korur."""
+    try: eski = _saat()["ayar_oku"]()
+    except (OSError, ValueError): eski = None
+    onceki = "%02d:%02d" % eski[:2] if eski else ""
+    s = ask("  Açılış saati (%s): " % ("boş bırakılırsa " + onceki if onceki else "örneğin 07:45")).strip() or onceki
+    if not _saat_coz(s):
+        err("Saat SS:DD biçiminde yazılmalı, örneğin 07:45."); return 1
+    i = _secim("Hangi günler", [("Hafta içi (Pazartesi-Cuma)", ""), ("Her gün", ""),
+                                ("Günleri kendim yazacağım", ""), ("İptal", "")])
+    if i not in (0, 1, 2):
+        warn("Değişiklik yapılmadı."); return 0
+    g = ("haftaici", "hergun")[i] if i < 2 else ask("  Günler (örneğin pzt,çar,cum): ")
+    return etasaat_main(["ayarla", s, "--gunler", g])
+
+
+def _saat_menu():
+    return _menu_dongusu("Saatle açılma", [
+        ("Durumu göster", "", lambda: etasaat_main(["oku"])),
+        ("Saat ve gün ayarla", "", _saat_sor),
+        ("Kapat", "", lambda: etasaat_main(["kapat"])),
+        ("Geri", "", None),
+    ])
+
+
 def _bios_eeprom_menu():
     return _menu_dongusu("BIOS EEPROM", [
         ("BIOS parolası", "", _bios_menu, True),
@@ -5395,6 +5765,7 @@ def _menu():
         ("Kullanıcı hesapları", "", lambda: kps_main([])),
         ("BIOS EEPROM", "", _bios_eeprom_menu, True),
         ("Dokunmatik sürücü (Deneysel)", "", _touch_menu, True),
+        ("Saatle açılma", "", _saat_menu, True),     # sona eklendi: boruyla gelen 1-3 değişmesin
         ("Çıkış", "", None),
     ], ana=True)
 
@@ -5488,6 +5859,8 @@ def main():
         return etawkey_main(argv[1:]) or 0
     if argv and argv[0] in ("wol", "uyandirma"):
         return etawol_main(argv[1:]) or 0
+    if argv and argv[0] in ("saat", "saatle", "alarm", "rtc"):
+        return etasaat_main(argv[1:]) or 0
     if argv and argv[0] in ("dokunmatik", "touch", "tahta", "ekran"):
         return etatouch_main(argv[1:]) or 0
     if argv:

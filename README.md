@@ -6,9 +6,10 @@
 
 Pardus ETAP akıllı tahtalarda kullanıcı hesaplarının parolasını sıfırlar; BIOS
 parolasını, MAC adresini ve Windows ürün anahtarını okur ve değiştirir; Faz 1
-tahtada BIOS'un ağdan uyandırma (WOL) ayarını açıp kapatır. Dokunmatik
-kalibrasyon sorununu düzelten sürücü sürümünü bulmaya da yardım eder. Kurulum
-gerektirmez, canlı (USB) ortamdan da çalışan sistemden de tek komutla açılır.
+tahtada BIOS'un ağdan uyandırma (WOL) ayarını açıp kapatır. Kapalı tahtayı seçtiğiniz
+gün ve saatte kendiliğinden açar. Dokunmatik kalibrasyon sorununu düzelten sürücü
+sürümünü bulmaya da yardım eder. Kurulum gerektirmez, canlı (USB) ortamdan da çalışan
+sistemden de tek komutla açılır.
 
 Bu depo yalnızca Linux içindir. BIOS/EEPROM işlevlerini Windows üzerinde
 kullanacaksanız [eta-112-win](https://github.com/enseitankado/eta-112-win) deposuna
@@ -28,8 +29,8 @@ Bilmeniz gereken en az şey:
 - Açılan menüde ok tuşlarıyla gezinip Enter ile seçersiniz. 1-9 tuşları doğrudan
   seçer, alt menüde Esc geri götürür, ana menüde Esc'ye art arda iki kez basmak
   programı kapatır.
-- Ana menüde üç bölüm var: Kullanıcı hesapları, BIOS EEPROM ve Dokunmatik sürücü
-  (Deneysel).
+- Ana menüde dört bölüm var: Kullanıcı hesapları, BIOS EEPROM, Dokunmatik sürücü
+  (Deneysel) ve Saatle açılma.
 - Menüsüz kullanım da var, örneğin `curl ... | sudo bash -s -- bios info`.
   Ayrıntısı [kılavuzun Notlar bölümünde](KILAVUZ.md#notlar).
 
@@ -49,8 +50,11 @@ flowchart LR
     M --> A["MAC adresi"]
     M --> U["Ağdan uyandırma (WOL)"]
     M --> D["Dokunmatik sürücü"]
+    M --> Z["Saatle açılma"]
     K -->|"hedef kurulumun chpasswd aracı"| S[("Diskteki kurulum")]
     D -->|"GitHub'dan paket, sha256 kontrolü"| P[("eta-touchdrv paketi")]
+    Z -->|"ayar ve zamanlayıcı"| S
+    Z -->|"sıradaki açılış alarmı"| T[("Donanım saati")]
     subgraph kalici["Disk silinse de kalır"]
         F[("BIOS SPI flash")]
         E[("Realtek ağ kartı eFuse'u")]
@@ -68,7 +72,8 @@ ve sonra geri okuyup doğrular. MAC yazımı da geri okunarak doğrulanır.
 
 BIOS parolası, MAC adresi ve Windows ürün anahtarı işlevleri yalnızca bu modellerde
 çalışır. Model tanınmazsa araç işlem yapmaz. Ağdan uyandırma ayarı şimdilik yalnızca
-Faz 1 (VESTEL 14MB24A) tahtada desteklenir.
+Faz 1 (VESTEL 14MB24A) tahtada desteklenir. Saatle açılma BIOS'a yazmaz ve modele bakmaz;
+alarmla açılma yalnızca Faz 1 tahtada denendi.
 
 <!-- DESTEKLENEN-DONANIM:START (otomatik üretilir — tablo biçimi; elle düzenlemeyin) -->
 | Faz / Model | Anakart | İşlemci | BIOS | Adet | Oran |
@@ -90,6 +95,8 @@ Faz 1 (VESTEL 14MB24A) tahtada desteklenir.
 - Ağdan uyandırma ayarı flash'a yazılır; yazma sürerken elektrik kesilmemeli ve
   değişiklik yeniden başlatınca etkili olur
   ([ayrıntı](KILAVUZ.md#bios-eeprom--ağdan-uyandırma-wol)).
+- Saatle açılma için tahtanın fişi takılı kalmalıdır; ayar tahtanın kendi sisteminde
+  yapılır, canlı (USB) ortamda yapılamaz ([ayrıntı](KILAVUZ.md#saatle-açılma)).
 - Dokunmatik sürücü bölümü deneyseldir; dokunmatiği çalışmaz hale getirebilir ya da
   kalibrasyonu bozabilir ([ayrıntı](KILAVUZ.md#dokunmatik-sürücü)).
 - Panel kalibrasyonunu okuma yöntemi doğrulanmıştır ama yazma komutu doğrulanmamıştır
@@ -103,6 +110,7 @@ Faz 1 (VESTEL 14MB24A) tahtada desteklenir.
 | [Kullanıcı hesapları](KILAVUZ.md#kullanıcı-hesapları) | Kurulu sistemdeki bir hesabın parolasını sıfırlama |
 | [BIOS EEPROM](KILAVUZ.md#bios-eeprom) | BIOS parolası, MAC adresi, Windows ürün anahtarı ve ağdan uyandırma |
 | [Dokunmatik sürücü](KILAVUZ.md#dokunmatik-sürücü) | Sürüm deneme, kalibrasyon okuma ve ekrandan kalibrasyon |
+| [Saatle açılma](KILAVUZ.md#saatle-açılma) | Tahtayı belirli gün ve saatte kendiliğinden açma |
 | [dokunmatik/README.md](dokunmatik/README.md) | Sürücü arşivi, sürüm matrisi ve deneme sırası |
 | [Kalibrasyon protokolü](dokunmatik/belgeler/kalibrasyon-protokolu.md) | Kalibrasyonu cihazdan okuma/yazma protokolü ve kesinlik dökümü |
 | [Dokunmatik mimarisi](dokunmatik/belgeler/mimari.md) | ETAP OTD dokunmatik ekranın sistem mimarisi |

@@ -16,6 +16,7 @@ sistemden de kullanılabilir.
 - **Ağdan uyandırma (WOL)** — BIOS'taki ayarı okur, açar, kapatır (yalnız Faz 1).
 - **Dokunmatik sürücü** — `eta-touchdrv` sürümlerini sırayla deneyip kalibrasyon
   sorununu düzelteni bulur; panelin EEPROM kalibrasyonunu okur ve karşılaştırır.
+- **Saatle açılma** — kapalı tahtayı seçilen gün ve saatte kendiliğinden açar.
 
 BIOS parolası, MAC adresi, Windows ürün anahtarı ve ağdan uyandırma firmware/donanım seviyesindedir —
 disk silinse de kalıcıdır ve yalnızca **desteklenen modellerde** çalışır.
@@ -38,6 +39,7 @@ Açılan **renkli açılır menüde** ok tuşlarıyla gezinip **Enter** ile seç
   ▸ 1 Kullanıcı hesapları
     2 BIOS EEPROM
     3 Dokunmatik sürücü (Deneysel)
+    4 Saatle açılma
       Çıkış
 ────────────────────────────────────────────────────────────
   ↑/↓ gez · Enter seç · 1-9 doğrudan · Esc Esc → Çıkış
@@ -201,7 +203,8 @@ sudo eta-112.py wol kapat    # kapat
   yalnız BIOS tarafını değiştirir.
 - ⚠ İkisi açık olsa da tahta kapalıyken ağ kartına elektrik gitmiyorsa uyandırma çalışmaz.
   Kolay kontrol: tahta kapalı ve fişteyken ağ yuvasındaki ışık yanmalıdır. Denenen Faz 1
-  tahtada ışık sönüyordu ve tahta ağdan uyanmadı.
+  tahtada ışık sönüyordu ve tahta ağdan uyanmadı. Böyle bir tahtada
+  [saatle açılmayı](#saatle-açılma) kullanabilirsiniz.
 - Yazmadan önce onay sorulur ve BIOS'un yedeği `/var/backups/eta-112-bios/` dizinine
   alınır. Yedek BIOS parolasını da içerir, bu yüzden yalnız root okuyabilir; paylaşmayın.
 - Ayarın tek baytı değişir, sonra BIOS geri okunup bütünüyle karşılaştırılır.
@@ -323,9 +326,60 @@ yalnızca sıfırlanabilir.
 
 ---
 
+### Saatle açılma
+
+```
+  ETA-112 > Saatle açılma
+────────────────────────────────────────────────────────────
+  ▸ 1 Durumu göster
+    2 Saat ve gün ayarla
+    3 Kapat
+      Geri
+────────────────────────────────────────────────────────────
+  ↑/↓ gez · Enter seç · 1-9 doğrudan · Esc geri
+```
+
+Kapalı tahtayı seçtiğiniz gün ve saatte kendiliğinden açar. Ağ gerekmez, BIOS'a yazılmaz.
+Tahtanın donanım saatine alarm kurulur; saat gelince tahtayı bu alarm açar.
+
+- **Durumu göster**: ayarlı saati, günleri ve sıradaki açılışın tarihini gösterir. Alarm
+  kurulu değilse uyarır.
+- **Saat ve gün ayarla**: önce saati (`07:45`), sonra günleri sorar: hafta içi, her gün ya
+  da kendi yazdığınız günler. Ayarı değiştirmek için de burası kullanılır.
+- **Kapat**: alarmı siler ve tahtaya kurulan dosyaları kaldırır.
+
+```bash
+sudo eta-112.py saat oku                              # ayar ve sıradaki açılış
+sudo eta-112.py saat ayarla 07:45                     # hafta içi 07:45
+sudo eta-112.py saat ayarla 07:45 --gunler hergun     # her gün
+sudo eta-112.py saat ayarla 08:10 --gunler pzt,çar    # yalnız seçilen günler
+sudo eta-112.py saat kapat                            # kapat, alarmı sil
+```
+
+Günler `haftaici`, `hergun`, `haftasonu` ya da `pzt,sal,çar,per,cum,cmt,paz` biçiminde
+yazılır. `--gunler` yazılmazsa önceki günler korunur; ilk ayarda hafta içi seçilir.
+
+- Tahtanın fişi takılı kalmalıdır.
+- Tahta o saatte zaten açıksa bir şey olmaz.
+- Resmî tatiller bilinmez; uzun tatilde tahta açılmasın istiyorsanız **Kapat**'ı seçin.
+- Ayar tahtanın kendi sisteminde yapılmalıdır. Canlı (USB) ortamda yalnızca durum
+  gösterilir.
+- Alarm tek seferliktir ve yeniden başlatınca silinir. Bu yüzden tahtaya küçük bir
+  zamanlayıcı kurulur (`eta-112-saatle-ac.timer`); her açılışta ve tahta açıkken 10
+  dakikada bir sıradaki alarmı yeniden kurar. Ayar `/etc/eta-112/saatle-ac.json`
+  dosyasındadır.
+- Tahta BIOS ekranından ya da başka bir işletim sisteminden kapatılırsa alarm kurulu
+  olmayabilir.
+- Bazı donanım saatleri alarmı en çok bir gün sonrasına kurabilir. Araç bunu ayar
+  sırasında dener ve gerekirse **Her gün** seçmenizi ister.
+- Alarmla açılma Faz 1 (VESTEL 14MB24A) tahtada denendi. Diğer modellerde ve elektrik
+  kesintisinden sonra denenmedi; ilk ayardan sonra bir kez deneyin.
+
+---
+
 ## Notlar
 
 - Araç **root** ister (`sudo`).
-- Menüsüz de kullanılabilir: `eta-112.py <kullanici|bios|mac|wkey|wol|dokunmatik> --help`
+- Menüsüz de kullanılabilir: `eta-112.py <kullanici|bios|mac|wkey|wol|dokunmatik|saat> --help`
 - Geliştirirken: `eta-112.py` değiştirilince `./gom.sh` çalıştırılmalı — `baslat.sh`
   Python kaynağını gömülü taşır.
